@@ -40,6 +40,8 @@ home automation, and voice assistants.
   disassemble, single-step, and set breakpoints
 - Use the GDB monitor command set (watchpoints, conditions, task and segment
   lists) without a GDB client
+- Start Amiberry's GDB remote server from a launch argument or at run time,
+  and attach `m68k-amigaos-gdb`, `m68k-elf-gdb`, or `gdb-multiarch`
 
 ## Requirements
 
@@ -208,7 +210,7 @@ tree still show up.
 
 ## MCP tools
 
-The server exposes 151 tools. Tools whose names start with `runtime_` act on a
+The server exposes 154 tools. Tools whose names start with `runtime_` act on a
 running emulation over IPC; the rest work on files and processes.
 
 ### Configurations and files
@@ -233,9 +235,9 @@ running emulation over IPC; the rest work on files and processes.
 
 | Tool | Description |
 |------|-------------|
-| `launch_amiberry` | Launch with a config, model, disk, or LHA file |
-| `launch_with_logging` | Launch with `--log` and capture the output to a file |
-| `launch_and_wait_for_ipc` | Launch and wait until the IPC endpoint is ready |
+| `launch_amiberry` | Launch with a config, model, disk, or LHA file; optional `gdb_port` starts the GDB server |
+| `launch_with_logging` | Launch with `--log` and capture the output to a file; accepts `gdb_port` |
+| `launch_and_wait_for_ipc` | Launch and wait until the IPC endpoint is ready; accepts `gdb_port` |
 | `launch_whdload` | Search for and launch a WHDLoad game |
 | `launch_cd` | Launch a CD image (ISO, CUE, CHD) |
 | `set_disk_swapper` | Set up the disk swapper for a multi-disk game |
@@ -394,6 +396,9 @@ See [Screenshot-driven GUI automation](#screenshot-driven-gui-automation).
 | `runtime_get_drive_state` | Get floppy drive state (track, side, motor) |
 | `runtime_get_audio_state` | Get audio channel states |
 | `runtime_get_dma_state` | Get DMA channel states |
+| `runtime_debug_gdb_server_status` | Get the GDB server state: `enabled`, `port`, `listening`, `connected`, and `error` |
+| `runtime_debug_gdb_server_enable` | Turn the GDB server on, optionally on another `port`, and wait for it to listen |
+| `runtime_debug_gdb_server_disable` | Turn the GDB server off; an attached client is disconnected |
 
 ### Runtime: debugger monitor
 
@@ -546,6 +551,143 @@ does not change the host clipboard and, like `runtime_monitor`, works over the
 Unix socket or Windows pipe only, not D-Bus. Set `press_return` to press Return
 after the paste.
 
+## Debugging Amiga programs
+
+Two sets of tools debug code running in the emulated Amiga. Both work on the
+same emulated CPU, and an assistant can use either one or both.
+
+### The built-in debugger tools
+
+These need only IPC and no GDB client:
+
+- `runtime_debug_activate`, `runtime_debug_step`, `runtime_debug_step_over`,
+  `runtime_debug_continue`, and `runtime_debug_status` drive the native
+  debugger. `runtime_debug_status` reports `stopped=1` and a `reason=` when a
+  watch, condition, exception, or process-entry hit stopped the CPU.
+- `runtime_set_breakpoint`, `runtime_clear_breakpoint`, and
+  `runtime_list_breakpoints` manage PC breakpoints (20 slots).
+- `runtime_get_cpu_regs`, `runtime_get_custom_regs`, `runtime_disassemble`,
+  `runtime_read_memory`, and `runtime_write_memory` inspect and change state.
+- `runtime_monitor` and the typed tools after it run the GDB monitor commands
+  directly (see [Runtime: debugger monitor](#runtime-debugger-monitor)). The
+  ones that matter most for a program under test:
+  - `runtime_process_break` with `name` (or `address`) arms a one-shot stop at
+    the entry of an AmigaDOS program. `status` and `clear` inspect or cancel it.
+  - `runtime_segments` lists the loaded AmigaDOS segments, which gives the
+    load addresses. `runtime_tasks` lists the Exec tasks.
+  - `runtime_watch` adds CPU data watchpoints; `runtime_condition` adds
+    conditional breakpoints.
+  - `runtime_guest_output` captures the debug messages a guest program sends
+    through uaelib function 86.
+  - `runtime_execution_status` reports CPU, host-pause, frame, and beam state
+    without stopping the guest.
+
+### GDB remote debugging
+
+Amiberry can also expose the emulated 68k to a GDB client over the GDB remote
+serial protocol (Amiberry 8.4.1 and later). The server is off by default. The
+Amiberry repository describes it in `docs/gdb-debugging.md`; this section
+covers what matters when driving it from here.
+
+**Turning it on.** Any of these works:
+
+- Launch argument: `gdb_port` on `launch_amiberry`, `launch_with_logging`, or
+  `launch_and_wait_for_ipc`, and `gdb_port` in the JSON body of `/launch`,
+  `/launch-with-logging`, and `/launch-and-wait`.
+  It passes `-s debugging_features=gdbserver -s gdb_port=<port>`, so it
+  replaces any other `debugging_features` values that the configuration sets
+  for that run. This works on Amiberry 8.4.1 and later.
+- At run time: `runtime_debug_gdb_server_enable` (optional `port`, default
+  2345 unless the configuration says otherwise). It waits up to three seconds
+  and reports whether the server is listening. Use
+  `runtime_debug_gdb_server_status` to read `enabled`, `port`, `listening`,
+  and `connected` (plus `error` when Amiberry could not open the port), and
+  `runtime_debug_gdb_server_disable` to turn it off again. A client that is
+  attached gets disconnected and emulation resumes. These three tools need an
+  Amiberry with the `GDB_SERVER_*` IPC commands; an older build answers with
+  an error that names the launch argument and the GUI as the alternatives.
+  Like the GUI checkbox, the change is a run-time preference and survives
+  only if the configuration is saved.
+- GUI: tick **GDB server** in the Miscellaneous panel and set the **Port**.
+  The native macOS, iOS, Android, and Windows apps have no such control.
+- Configuration: `debugging_features=gdbserver` and `gdb_port=2345` in the
+  `.uae` file, or `amiberry -s debugging_features=gdbserver -s gdb_port=2345`.
+
+**Connecting.** Use a GDB that supports m68k: `m68k-amigaos-gdb`,
+`m68k-elf-gdb`, or `gdb-multiarch`.
+
+```text
+(gdb) set endian big
+(gdb) set architecture m68k
+(gdb) target remote 127.0.0.1:2345
+```
+
+`gdb-multiarch` needs `set endian big` when no m68k executable is loaded;
+without it every register shows byte-swapped. The server reports a memory map
+of RAM and ROM, so GDB refuses other addresses. To read custom chip registers
+at `$DFF000-$DFF1FF`, run `set mem inaccessible-by-default off` first. The CPU
+stops at the next debugger boundary when a client attaches, so unpause the
+emulation first if it is paused. While the CPU is stopped the Amiberry window
+does not update. `detach`, or closing the client, resumes the emulation and
+removes the breakpoints and watchpoints the client set; breakpoints set from
+Amiberry's own debugger stay.
+
+**What GDB gets.** Integer registers (read and write), RAM and ROM reads, RAM
+writes, custom register reads and aligned word writes, single step, range
+stepping, PC breakpoints, and data watchpoints (`watch`, `rwatch`, `awatch`).
+GDB's `monitor` command reaches the same monitor commands as
+`runtime_monitor`; `monitor capabilities` lists what the running build offers.
+Memory addresses are physical. Nothing here loads symbols from Amiga hunk
+files: addresses come from `monitor segments` and from your own build output.
+
+**IPC and GDB share the monitor state.** While a GDB client is connected,
+Amiberry refuses IPC changes to that state: state-changing `runtime_monitor`
+calls and the typed monitor tools. A GDB connection is refused while IPC holds
+monitor state, for example an armed `runtime_process_break`, a watch, a
+condition, an exception mask, history recording, or captured guest output.
+Pause the emulation (`pause_emulation`), clear that state
+(`runtime_process_break` with `clear`, `runtime_watch` with `remove`, and so
+on) and resume before attaching, or set it from the GDB side with `monitor`
+commands instead. PC breakpoints from `runtime_set_breakpoint` are not part of
+that state: they are accepted while GDB is attached, stay active, and still
+stop the CPU in Amiberry's own debugger after GDB detaches, so clear them
+with `runtime_clear_breakpoint` when you are done.
+
+**Security and threading.** The server listens on 127.0.0.1 only and accepts
+one client at a time. It has no authentication: any local process that
+connects gets full control of the guest. While the server is enabled, the CPU
+emulation runs on the main thread instead of a CPU thread of its own.
+
+### Workflow: debugging a native program
+
+1. Start the server: launch with `gdb_port` (for example 2345), or call
+   `runtime_debug_gdb_server_enable` and check that the status says
+   `listening`.
+2. Attach GDB with the three commands above. The CPU stops.
+3. In GDB, run `monitor process-break name MYPROGRAM`, then `continue`. The
+   first command arms a one-shot stop at the entry of that AmigaDOS program.
+   Setting it from GDB keeps IPC out of the monitor state.
+4. Start the program in the guest, for example by typing its name in a Shell
+   (`runtime_send_text` works while GDB is attached and the CPU runs). The
+   CPU stops at the program's entry and GDB reports it as a `SIGTRAP`.
+5. Run `monitor segments` for the loaded segments. Their addresses are
+   decimal; the entry PC is the first segment's address. Use them to place
+   breakpoints (`break *0x...`) and to read code with `x/i $pc` or
+   `x/20i 0x...`. Then `stepi`, `continue`, `info registers`, and watchpoints
+   work as in any GDB session.
+6. `detach` when done. The emulation resumes.
+
+Without a GDB client, the same steps work through IPC. Pause the emulation,
+call `runtime_process_break` with `name`, resume, and start the program. When
+`runtime_debug_status` shows `stopped=1` with a `reason` that begins
+`T05winuae-entry`, call `runtime_segments`, set breakpoints, step, and read
+registers with the tools above, then `runtime_debug_continue`.
+`runtime_debug_step` returns before the step has run: wait until
+`runtime_debug_status` shows the CPU stopped again before reading registers or
+continuing, or the read shows the old PC and the continue fails. A process
+break that has not fired is still monitor state; clear it before attaching
+GDB.
+
 ## Example prompts
 
 **Library and launching**
@@ -572,6 +714,9 @@ after the paste.
 - "Disassemble at 0xFC0000"
 - "Set a breakpoint at 0x400 and continue"
 - "Get the Copper and Blitter state"
+- "Start Amiberry with the GDB server on port 2345"
+- "Is the GDB server listening? Which port?"
+- "Stop at the entry of MyProgram and show me its segments"
 
 ## HTTP API
 
@@ -640,13 +785,13 @@ Endpoints under `/runtime` need a running Amiberry with IPC support.
 | `/savestates/{name}/inspect` | GET | Savestate metadata |
 | `/roms` | GET | List identified ROMs |
 | `/roms/identify` | GET | Identify a ROM by the `rom_path` query parameter (must be inside the Amiberry home directory) |
-| `/launch` | POST | Launch with full options |
+| `/launch` | POST | Launch with full options (`gdb_port` starts the GDB server) |
 | `/quick-launch/{name}` | POST | Launch by model or config name |
-| `/launch-with-logging` | POST | Launch with log capture |
+| `/launch-with-logging` | POST | Launch with log capture (accepts `gdb_port`) |
 | `/launch-lha` | POST | Launch an `.lha` archive |
 | `/launch-whdload` | POST | Launch a WHDLoad game |
 | `/launch-cd` | POST | Launch a CD image |
-| `/launch-and-wait` | POST | Launch and wait until IPC is ready |
+| `/launch-and-wait` | POST | Launch and wait until IPC is ready (accepts `gdb_port`) |
 | `/disk-swapper` | POST | Set up the disk swapper |
 | `/logs` | GET | List captured logs |
 | `/logs/{name}` | GET | Log contents |
@@ -781,6 +926,9 @@ Memory changes take effect after a reset.
 | `/runtime/debug/step-over` | POST | Step over subroutine calls (JSR, BSR) |
 | `/runtime/debug/continue` | POST | Continue execution |
 | `/runtime/debug/monitor` | POST | Run one GDB monitor command (`{"text": "tasks"}`) |
+| `/runtime/debug/gdb-server` | GET | GDB server state (`enabled`, `port`, `listening`, `connected`, `error`) |
+| `/runtime/debug/gdb-server/enable` | POST | Turn the GDB server on (optional `{"port": 2345}`) and wait for it to listen |
+| `/runtime/debug/gdb-server/disable` | POST | Turn the GDB server off |
 | `/runtime/cpu/regs` | GET | CPU registers |
 | `/runtime/custom/regs` | GET | Custom chip registers |
 | `/runtime/disassemble` | POST | Disassemble at an address |
@@ -865,6 +1013,20 @@ on Windows.
   default on Windows. If a dependency switches to a selector loop, the server
   reports an error saying so.
 
+### The GDB server does not listen
+- `runtime_debug_gdb_server_status` reports `enabled=1` but `listening=0` when
+  the port is in use, when the emulation is not running yet, or when the
+  server was just enabled and Amiberry has not polled it. The reply carries
+  Amiberry's `error=` text when it has one. Try another port with
+  `runtime_debug_gdb_server_enable`.
+- An error that says the Amiberry "does not support GDB_SERVER_STATUS" means
+  a build without the `GDB_SERVER_*` IPC commands. Start the server with the
+  `gdb_port` launch argument or in the GUI's Miscellaneous panel instead; both
+  work on Amiberry 8.4.1 and later.
+- A GDB client that connects and gets refused, or `runtime_monitor` refusing
+  a state change, is the ownership rule described in
+  [Debugging Amiga programs](#debugging-amiga-programs).
+
 ## Development
 
 ```bash
@@ -887,7 +1049,7 @@ amiberry-mcp-server/
 │   ├── config.py          # platform detection and paths
 │   ├── common.py          # shared helpers (launch, scan, validation)
 │   ├── shared_state.py    # process state, IPC client caching, launch helpers
-│   ├── server.py          # MCP server (151 tools)
+│   ├── server.py          # MCP server (154 tools)
 │   ├── http_server.py     # HTTP API (FastAPI)
 │   ├── ipc_client.py      # IPC client (Unix socket, named pipe, D-Bus)
 │   ├── monitor.py         # MONITOR command builders and reply parsing

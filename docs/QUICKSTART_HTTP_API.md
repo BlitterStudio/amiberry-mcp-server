@@ -267,6 +267,9 @@ rest_command:
 | `/runtime/debug/activate` | POST | Activate debugger |
 | `/runtime/debug/step` | POST | Step one instruction |
 | `/runtime/debug/monitor` | POST | GDB monitor command (`{"text":"tasks"}`). Pause before state changes. |
+| `/runtime/debug/gdb-server` | GET | GDB server state (enabled, port, listening, connected) |
+| `/runtime/debug/gdb-server/enable` | POST | Turn the GDB server on (optional `{"port": 2345}`) |
+| `/runtime/debug/gdb-server/disable` | POST | Turn the GDB server off |
 | `/runtime/cpu/regs` | GET | CPU register values |
 
 ## Files

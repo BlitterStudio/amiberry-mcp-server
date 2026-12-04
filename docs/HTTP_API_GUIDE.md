@@ -188,6 +188,10 @@ The API server provides these endpoints:
 - `POST /runtime/debug/step-over` - Step over subroutine calls
 - `POST /runtime/debug/continue` - Continue execution
 - `POST /runtime/debug/monitor` - Run one GDB monitor command. Body is `{"text":"tasks"}`. State-changing commands need the emulator paused or the debugger stopped. The reply `reason` on `GET /runtime/debug/status` is present only while `stopped=1` (watch, condition, exception, or process-entry stops).
+- `GET /runtime/debug/gdb-server` - Report the GDB server state: `enabled`, `port`, `listening`, `connected`, and `error` when Amiberry could not open the port. `data.connect` holds the GDB commands for attaching while the server listens. Needs an Amiberry with the `GDB_SERVER_*` IPC commands; an older build gets a 400 that says so.
+- `POST /runtime/debug/gdb-server/enable` - Turn the server on. The optional body `{"port": 2345}` (1-65535) changes the port. The call polls the status for up to 3 seconds. `success` is `true` when the server listens; `false` (still HTTP 200) means it is enabled but not listening, because the port is in use or the emulation is not running, and `data.error` carries Amiberry's text when it reports one.
+- `POST /runtime/debug/gdb-server/disable` - Turn the server off. An attached client is disconnected and emulation resumes.
+- The GDB server listens on 127.0.0.1 only and has no authentication. While a GDB client is connected, state-changing `POST /runtime/debug/monitor` commands are refused; a GDB connection is refused while IPC holds monitor state. PC breakpoints set over IPC are not refused, stay active during the GDB session and survive a detach. Enabling or disabling is a run-time preference like the GUI checkbox and is kept only if the configuration is saved.
 - `GET /runtime/cpu/regs` - Get CPU register values
 - `GET /runtime/custom/regs` - Get custom chipset register values
 - `POST /runtime/disassemble` - Disassemble memory at address
@@ -934,6 +938,18 @@ curl -X POST http://localhost:8080/launch \
     "disk_image": "/path/to/disk.adf",
     "autostart": true
   }'
+```
+
+To start the GDB remote server at launch (Amiberry 8.4.1 or later), add
+`gdb_port`. `/launch`, `/launch-with-logging`, and `/launch-and-wait` accept it.
+It appends `-s debugging_features=gdbserver -s gdb_port=2345` to the command
+line, which replaces any other `debugging_features` values from the
+configuration for that run:
+
+```bash
+curl -X POST http://localhost:8080/launch \
+  -H "Content-Type: application/json" \
+  -d '{"model": "A1200", "gdb_port": 2345}'
 ```
 
 ### Launch with Logging

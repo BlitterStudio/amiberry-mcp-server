@@ -1007,5 +1007,166 @@ class TestRuntimeTextEndpoints:
         assert response.status_code == 400
 
 
+class TestGdbServerEndpoints:
+    """/runtime/debug/gdb-server status, enable and disable."""
+
+    @staticmethod
+    def _client(**methods):
+        return SimpleNamespace(**methods)
+
+    @pytest.mark.asyncio
+    async def test_status_returns_the_fields(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import GdbServerStatus
+
+        client = self._client(
+            gdb_server_status=AsyncMock(
+                return_value=GdbServerStatus(True, 2345, True, False)
+            )
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.get("/runtime/debug/gdb-server")
+
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["enabled"] is True
+        assert data["port"] == 2345
+        assert data["listening"] is True
+        assert data["connected"] is False
+        assert "target remote 127.0.0.1:2345" in data["connect"]
+
+    @pytest.mark.asyncio
+    async def test_status_on_an_old_amiberry_is_400_with_the_reason(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import CommandError
+
+        client = self._client(
+            gdb_server_status=AsyncMock(
+                side_effect=CommandError("This Amiberry does not support it")
+            )
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.get("/runtime/debug/gdb-server")
+
+        assert response.status_code == 400
+        assert "does not support" in response.json()["detail"]
+
+    @pytest.mark.asyncio
+    async def test_enable_with_a_port_waits_and_reports_listening(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import GdbServerStatus
+
+        client = self._client(
+            gdb_server_enable=AsyncMock(),
+            wait_for_gdb_listener=AsyncMock(
+                return_value=GdbServerStatus(True, 4000, True, False)
+            ),
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post(
+                "/runtime/debug/gdb-server/enable", json={"port": 4000}
+            )
+
+        assert response.status_code == 200, response.text
+        client.gdb_server_enable.assert_awaited_once_with(4000)
+        assert response.json()["success"] is True
+        assert response.json()["data"]["port"] == 4000
+
+    @pytest.mark.asyncio
+    async def test_enable_without_a_body_keeps_the_port(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import GdbServerStatus
+
+        client = self._client(
+            gdb_server_enable=AsyncMock(),
+            wait_for_gdb_listener=AsyncMock(
+                return_value=GdbServerStatus(True, 2345, True, False)
+            ),
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post("/runtime/debug/gdb-server/enable")
+
+        assert response.status_code == 200, response.text
+        client.gdb_server_enable.assert_awaited_once_with(None)
+
+    @pytest.mark.asyncio
+    async def test_enable_not_listening_reports_failure_with_the_error(
+        self, api_client
+    ):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import GdbServerStatus
+
+        client = self._client(
+            gdb_server_enable=AsyncMock(),
+            wait_for_gdb_listener=AsyncMock(
+                return_value=GdbServerStatus(
+                    True, 2345, False, False, "cannot listen: in use"
+                )
+            ),
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post("/runtime/debug/gdb-server/enable")
+
+        body = response.json()
+        assert response.status_code == 200
+        assert body["success"] is False
+        assert body["data"]["error"] == "cannot listen: in use"
+        assert "connect" not in body["data"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("port", [0, 65536, True, "2345"])
+    async def test_enable_rejects_a_bad_port_before_any_ipc(self, api_client, port):
+        from amiberry_mcp import http_server
+
+        client = self._client(gdb_server_enable=AsyncMock())
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post(
+                "/runtime/debug/gdb-server/enable", json={"port": port}
+            )
+
+        assert response.status_code == 422
+        client.gdb_server_enable.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_disable_calls_the_client(self, api_client):
+        from amiberry_mcp import http_server
+
+        client = self._client(gdb_server_disable=AsyncMock())
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post("/runtime/debug/gdb-server/disable")
+
+        assert response.status_code == 200, response.text
+        client.gdb_server_disable.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_launch_passes_gdb_port_to_the_command(self):
+        from amiberry_mcp import http_server
+
+        with (
+            patch.object(
+                http_server, "build_launch_command", return_value=["amiberry"]
+            ) as build,
+            patch.object(http_server, "launch_and_store"),
+        ):
+            await http_server.launch_amiberry(
+                http_server.LaunchRequest(model="A500", gdb_port=2345)
+            )
+
+        assert build.call_args.kwargs["gdb_port"] == 2345
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "route", ["/launch", "/launch-with-logging", "/launch-and-wait"]
+    )
+    async def test_launch_routes_reject_a_bad_gdb_port(self, api_client, route):
+        with patch("amiberry_mcp.http_server.launch_and_store") as launch:
+            response = await api_client.post(
+                route, json={"model": "A500", "gdb_port": 70000}
+            )
+
+        assert response.status_code == 422
+        launch.assert_not_called()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

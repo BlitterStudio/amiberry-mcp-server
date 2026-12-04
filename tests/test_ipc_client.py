@@ -20,6 +20,7 @@ from amiberry_mcp.ipc_client import (
     AmiberryIPCClient,
     CommandError,
     DisplayMode,
+    GdbServerStatus,
     GuardedInputReason,
     IPCConnectionError,
     MouseUntrapMode,
@@ -1446,6 +1447,188 @@ class TestInputSequences:
                 await client.paste_text("x")
 
         assert rec.events[-3:] == [(0x34, False), (0x34, False), (0x67, False)]
+
+
+class TestGdbServer:
+    """GDB_SERVER_STATUS / ENABLE / DISABLE client calls."""
+
+    @pytest.fixture
+    def client(self, no_sleep):
+        client = AmiberryIPCClient(prefer_dbus=False, instance=0)
+        client._send_socket_command = AsyncMock(return_value=(True, []))
+        return client
+
+    @pytest.mark.asyncio
+    async def test_status_parses_every_field(self, client):
+        client._send_socket_command.return_value = (
+            True,
+            ["enabled=1", "port=2345", "listening=1", "connected=0"],
+        )
+
+        status = await client.gdb_server_status()
+
+        assert status == GdbServerStatus(True, 2345, True, False)
+        assert status.error is None
+        client._send_socket_command.assert_awaited_once_with("GDB_SERVER_STATUS")
+
+    @pytest.mark.asyncio
+    async def test_status_keeps_the_error_text_when_present(self, client):
+        client._send_socket_command.return_value = (
+            True,
+            [
+                "enabled=1",
+                "port=80",
+                "listening=0",
+                "connected=0",
+                "error=cannot listen: Address already in use",
+            ],
+        )
+
+        status = await client.gdb_server_status()
+
+        assert not status.listening
+        assert status.error == "cannot listen: Address already in use"
+        assert status.as_dict()["error"] == status.error
+        assert "cannot listen: Address already in use" in status.summary()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, message",
+        [
+            (["enabled=1", "port=2345", "listening=1"], "no connected field"),
+            (["port=2345", "listening=1", "connected=0"], "no enabled field"),
+            (["enabled=1", "listening=1", "connected=0"], "no port field"),
+            (
+                ["enabled=yes", "port=2345", "listening=1", "connected=0"],
+                "Invalid flag",
+            ),
+            (
+                ["enabled=1", "port=abc", "listening=1", "connected=0"],
+                "Invalid integer",
+            ),
+        ],
+    )
+    async def test_status_rejects_a_malformed_reply(self, client, fields, message):
+        client._send_socket_command.return_value = (True, fields)
+
+        with pytest.raises(CommandError, match=message):
+            await client.gdb_server_status()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "call", ["gdb_server_status", "gdb_server_enable", "gdb_server_disable"]
+    )
+    async def test_unknown_command_explains_what_is_needed(self, client, call):
+        client._send_socket_command.return_value = (
+            False,
+            ["Unknown command: GDB_SERVER_STATUS"],
+        )
+
+        with pytest.raises(CommandError) as info:
+            await getattr(client, call)()
+
+        message = str(info.value)
+        assert "GDB_SERVER_*" in message
+        assert "8.4.1" in message
+        assert "launch" in message
+        assert "Miscellaneous" in message
+
+    @pytest.mark.asyncio
+    async def test_other_errors_keep_their_text(self, client):
+        client._send_socket_command.return_value = (False, ["port in use"])
+
+        with pytest.raises(CommandError, match="GDB_SERVER_ENABLE failed: port in use"):
+            await client.gdb_server_enable(2345)
+
+    @pytest.mark.asyncio
+    async def test_enable_sends_the_port_only_when_given(self, client):
+        await client.gdb_server_enable()
+        await client.gdb_server_enable(1234)
+
+        assert client._send_socket_command.await_args_list[0].args == (
+            "GDB_SERVER_ENABLE",
+        )
+        assert client._send_socket_command.await_args_list[1].args == (
+            "GDB_SERVER_ENABLE",
+            "1234",
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("port", [0, 65536, -5, True, "2345"])
+    async def test_enable_rejects_a_bad_port_without_sending(self, client, port):
+        with pytest.raises(ValueError, match="port must be an integer from 1 to 65535"):
+            await client.gdb_server_enable(port)
+
+        client._send_socket_command.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_disable_sends_the_command(self, client):
+        await client.gdb_server_disable()
+
+        client._send_socket_command.assert_awaited_once_with("GDB_SERVER_DISABLE")
+
+    @pytest.mark.asyncio
+    async def test_wait_stops_at_the_first_listening_status(self, client):
+        client._send_socket_command.side_effect = [
+            (True, ["enabled=1", "port=2345", "listening=0", "connected=0"]),
+            (True, ["enabled=1", "port=2345", "listening=0", "connected=0"]),
+            (True, ["enabled=1", "port=2345", "listening=1", "connected=0"]),
+            (True, ["enabled=1", "port=2345", "listening=1", "connected=1"]),
+        ]
+
+        status = await client.wait_for_gdb_listener(timeout=1.0, interval=0.1)
+
+        assert status.listening
+        assert client._send_socket_command.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_wait_gives_up_with_the_last_status(self, client):
+        client._send_socket_command.return_value = (
+            True,
+            [
+                "enabled=1",
+                "port=2345",
+                "listening=0",
+                "connected=0",
+                "error=cannot listen",
+            ],
+        )
+
+        status = await client.wait_for_gdb_listener(timeout=0.3, interval=0.1)
+
+        assert not status.listening
+        assert status.error == "cannot listen"
+        assert client._send_socket_command.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_wait_polls_once_when_timeout_is_zero(self, client):
+        client._send_socket_command.return_value = (
+            True,
+            ["enabled=1", "port=2345", "listening=0", "connected=0"],
+        )
+
+        await client.wait_for_gdb_listener(timeout=0.0)
+
+        assert client._send_socket_command.await_count == 1
+
+    def test_summary_covers_each_state(self):
+        assert "disabled" in GdbServerStatus(False, 2345, False, False).summary()
+        assert "listening on 127.0.0.1:2345" in (
+            GdbServerStatus(True, 2345, True, False).summary()
+        )
+        assert "client is connected" in (
+            GdbServerStatus(True, 2345, True, True).summary()
+        )
+        not_listening = GdbServerStatus(True, 2345, False, False).summary()
+        assert "not listening" in not_listening
+        assert "already be in use" in not_listening
+
+    def test_connect_hint_names_the_port_and_gdb_settings(self):
+        hint = GdbServerStatus(True, 4000, True, False).connect_hint()
+
+        assert "set endian big" in hint
+        assert "set architecture m68k" in hint
+        assert "target remote 127.0.0.1:4000" in hint
 
 
 if __name__ == "__main__":

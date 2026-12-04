@@ -43,6 +43,7 @@ from .common import (
     savestate_search_dirs,
     scan_disk_images,
     terminate_process,
+    validate_gdb_port,
 )
 from .common import (
     find_config_path as _find_config_path,
@@ -74,6 +75,7 @@ from .gui_automation import (
     StableCode,
 )
 from .ipc_client import (
+    GdbServerStatus,
     IPCConnectionError,
     resolve_key_name,
 )
@@ -441,6 +443,26 @@ async def _handle_simple_query(tool_name: str, arguments: Any) -> list:
     return await _ipc_call(_cb)
 
 
+_GDB_PORT_PROPERTY = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 65535,
+    "description": (
+        "Start the GDB remote server on this TCP port (Amiberry 8.4.1 or "
+        "later; passes -s debugging_features=gdbserver -s gdb_port=<port>). "
+        "This replaces any other debugging_features values the configuration "
+        "sets for this run. Connect with set endian big, set architecture "
+        "m68k, target remote 127.0.0.1:<port>."
+    ),
+}
+
+
+def _gdb_port_argument(arguments: Any) -> int | None:
+    """Return the optional gdb_port launch argument, validated."""
+    port = arguments.get("gdb_port")
+    return None if port is None else validate_gdb_port(port)
+
+
 _TOOLS_CACHE: list[Tool] | None = None
 
 
@@ -523,6 +545,7 @@ async def list_tools() -> list[Tool]:
                         "type": "boolean",
                         "description": "Auto-start the emulation (default: true)",
                     },
+                    "gdb_port": _GDB_PORT_PROPERTY,
                 },
                 "required": [],
             },
@@ -576,6 +599,7 @@ async def list_tools() -> list[Tool]:
                         "type": "boolean",
                         "description": "Auto-start the emulation (default: true)",
                     },
+                    "gdb_port": _GDB_PORT_PROPERTY,
                     "log_name": {
                         "type": "string",
                         "description": "Optional name for the log file (default: auto-generated timestamp)",
@@ -2163,6 +2187,58 @@ async def list_tools() -> list[Tool]:
             },
         ),
         Tool(
+            name="runtime_debug_gdb_server_status",
+            description=(
+                "Report the state of Amiberry's GDB remote server: enabled (the "
+                "preference), port, listening (listener socket open), connected "
+                "(a GDB client is attached), and error when Amiberry could not "
+                "open the port. Needs an Amiberry with the GDB_SERVER_* IPC "
+                "commands. Older releases (8.4.1 or later) can start the server "
+                "with the gdb_port launch argument or in the GUI's "
+                "Miscellaneous panel."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        Tool(
+            name="runtime_debug_gdb_server_enable",
+            description=(
+                "Turn on the GDB remote server, optionally on another port "
+                "(default 2345, or the configured gdb_port), then wait up to "
+                "3 seconds and report whether it is listening. If it is "
+                "enabled but not listening, the port is in use or the "
+                "emulation is not running; Amiberry's error text is included "
+                "when present. Connect with m68k-amigaos-gdb, m68k-elf-gdb or "
+                "gdb-multiarch: set endian big, set architecture m68k, target "
+                "remote 127.0.0.1:<port>. The server listens on 127.0.0.1 "
+                "only and has no authentication. While it is on, the CPU runs "
+                "on the main thread. While a GDB client is connected, IPC "
+                "monitor state changes (runtime_monitor and the typed monitor "
+                "tools) are refused, and GDB connections are refused while IPC "
+                "holds monitor state. This is a run-time preference like the "
+                "GUI checkbox: it is kept only if the configuration is saved."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535,
+                        "description": "TCP port to listen on (optional)",
+                    }
+                },
+            },
+        ),
+        Tool(
+            name="runtime_debug_gdb_server_disable",
+            description=(
+                "Turn off the GDB remote server. An attached client is "
+                "disconnected and emulation resumes, as when the GUI checkbox "
+                "is unticked."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        Tool(
             name="runtime_get_cpu_regs",
             description="Get all CPU registers (D0-D7, A0-A7, PC, SR, USP, ISP).",
             inputSchema={
@@ -2597,6 +2673,7 @@ async def list_tools() -> list[Tool]:
                         "type": "boolean",
                         "description": "Auto-start emulation (default: true)",
                     },
+                    "gdb_port": _GDB_PORT_PROPERTY,
                     "timeout": {
                         "type": "integer",
                         "description": "Max seconds to wait for IPC (default: 30)",
@@ -2703,12 +2780,18 @@ async def _handle_launch_amiberry(arguments: Any) -> list:
         if not await asyncio.to_thread(lha_path.exists):
             return _text_result(f"Error: LHA file not found: {lha_file}")
 
+    try:
+        gdb_port = _gdb_port_argument(arguments)
+    except ValueError as exc:
+        return _text_result(f"Error: {exc}")
+
     cmd = build_launch_command(
         model=model,
         config_path=config_path,
         disk_image=arguments.get("disk_image"),
         lha_file=lha_file,
         autostart=arguments.get("autostart", True),
+        gdb_port=gdb_port,
     )
 
     try:
@@ -2731,6 +2814,9 @@ async def _handle_launch_amiberry(arguments: Any) -> list:
 
         if lha_file and (model or config):
             result += f"\n  LHA: {Path(lha_file).name}"
+
+        if gdb_port is not None:
+            result += f"\n  GDB server: port {gdb_port}. {_GDB_CONNECT_STEPS}"
 
         return _text_result(result)
     except (FileNotFoundError, PermissionError, OSError, ValueError) as e:
@@ -2814,12 +2900,18 @@ async def _handle_launch_with_logging(arguments: Any) -> list:
         if not await asyncio.to_thread(lha_path.exists):
             return _text_result(f"Error: LHA file not found: {lha_file}")
 
+    try:
+        gdb_port = _gdb_port_argument(arguments)
+    except ValueError as exc:
+        return _text_result(f"Error: {exc}")
+
     cmd = build_launch_command(
         model=model,
         config_path=config_path,
         disk_image=arguments.get("disk_image"),
         lha_file=lha_file,
         autostart=arguments.get("autostart", True),
+        gdb_port=gdb_port,
         with_logging=True,
     )
 
@@ -4986,6 +5078,11 @@ async def _handle_launch_and_wait_for_ipc(arguments: Any) -> list:
         if not await asyncio.to_thread(lha_path.exists):
             return _text_result(f"Error: LHA file not found: {lha_file}")
 
+    try:
+        gdb_port = _gdb_port_argument(arguments)
+    except ValueError as exc:
+        return _text_result(f"Error: {exc}")
+
     cmd = build_launch_command(
         model=model,
         config_path=config_path,
@@ -4993,6 +5090,7 @@ async def _handle_launch_and_wait_for_ipc(arguments: Any) -> list:
         lha_file=lha_file,
         autostart=autostart,
         with_logging=True,
+        gdb_port=gdb_port,
     )
 
     # Launch with logging
@@ -5110,6 +5208,51 @@ async def _handle_runtime_monitor(arguments: Any) -> list:
     async def _cb(client):
         lines = await client.monitor(text)
         return format_reply(text, lines)
+
+    return await _ipc_call(_cb)
+
+
+_GDB_CONNECT_STEPS = (
+    "Connect with m68k-amigaos-gdb, m68k-elf-gdb or gdb-multiarch: "
+    "set endian big, set architecture m68k, target remote 127.0.0.1:<port>."
+)
+
+
+def _format_gdb_status(status: GdbServerStatus) -> str:
+    """Format a GDB server status for a tool result."""
+    lines = [status.summary()]
+    lines.extend(f"  {key}: {value}" for key, value in status.as_dict().items())
+    if status.listening and not status.connected:
+        lines.append(status.connect_hint())
+    return "\n".join(lines)
+
+
+async def _handle_runtime_debug_gdb_server_status(arguments: Any) -> list:
+    """Handle runtime_debug_gdb_server_status tool."""
+
+    async def _cb(client):
+        return _format_gdb_status(await client.gdb_server_status())
+
+    return await _ipc_call(_cb)
+
+
+async def _handle_runtime_debug_gdb_server_enable(arguments: Any) -> list:
+    """Handle runtime_debug_gdb_server_enable tool."""
+    port = arguments.get("port")
+
+    async def _cb(client):
+        await client.gdb_server_enable(port)
+        return _format_gdb_status(await client.wait_for_gdb_listener())
+
+    return await _ipc_call(_cb)
+
+
+async def _handle_runtime_debug_gdb_server_disable(arguments: Any) -> list:
+    """Handle runtime_debug_gdb_server_disable tool."""
+
+    async def _cb(client):
+        await client.gdb_server_disable()
+        return "GDB server disabled. Any attached client was disconnected."
 
     return await _ipc_call(_cb)
 
@@ -5273,6 +5416,9 @@ _TOOL_DISPATCH: dict[str, Any] = {
     "runtime_debug_status": _handle_runtime_debug_status,
     "runtime_debug_step": partial(_handle_arg_bool, "runtime_debug_step"),
     "runtime_debug_continue": partial(_handle_no_arg_bool, "runtime_debug_continue"),
+    "runtime_debug_gdb_server_status": _handle_runtime_debug_gdb_server_status,
+    "runtime_debug_gdb_server_enable": _handle_runtime_debug_gdb_server_enable,
+    "runtime_debug_gdb_server_disable": _handle_runtime_debug_gdb_server_disable,
     "runtime_get_cpu_regs": _handle_runtime_get_cpu_regs,
     "runtime_get_custom_regs": _handle_runtime_get_custom_regs,
     "runtime_disassemble": _handle_runtime_disassemble,

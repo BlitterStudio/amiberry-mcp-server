@@ -35,6 +35,9 @@ http = [
     "fastapi>=0.100.0",
     "uvicorn>=0.20.0",
     "pydantic>=2.0.0",
+    # FastAPI 0.165 calls opentelemetry's get_logger() with the signature from
+    # before 1.46; with 1.46 every HTTP request fails with a TypeError.
+    "opentelemetry-api<1.46",
 ]
 dbus = [
     # D-Bus support for Linux runtime control (optional)

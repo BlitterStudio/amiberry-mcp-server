@@ -218,5 +218,43 @@ class TestLaunchProcessSessionFlags:
         )
 
 
+class TestBuildLaunchCommandGdbPort:
+    """gdb_port turns the GDB server on through -s options."""
+
+    def test_no_gdb_port_adds_no_options(self):
+        from amiberry_mcp.common import build_launch_command
+
+        assert "-s" not in build_launch_command(model="A500")
+
+    def test_gdb_port_appends_server_options_after_everything_else(self):
+        from amiberry_mcp.common import build_launch_command
+
+        cmd = build_launch_command(
+            model="A1200", disk_image="game.adf", with_logging=True, gdb_port=2345
+        )
+
+        assert cmd[-5:] == [
+            "-G",
+            "-s",
+            "debugging_features=gdbserver",
+            "-s",
+            "gdb_port=2345",
+        ]
+        assert cmd.index("--model") < cmd.index("-s")
+
+    @pytest.mark.parametrize("port", [0, 65536, -1, True, "2345", 23.5])
+    def test_invalid_gdb_port_is_rejected(self, port):
+        from amiberry_mcp.common import build_launch_command
+
+        with pytest.raises(ValueError, match="gdb_port must be an integer"):
+            build_launch_command(model="A500", gdb_port=port)
+
+    @pytest.mark.parametrize("port", [1, 65535])
+    def test_port_limits_are_accepted(self, port):
+        from amiberry_mcp.common import build_launch_command
+
+        assert f"gdb_port={port}" in build_launch_command(model="A500", gdb_port=port)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
