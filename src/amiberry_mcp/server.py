@@ -29,6 +29,7 @@ except ImportError:
     _ImageContent = None
     _HAS_IMAGE_CONTENT = False
 
+from .amiga_keymap import KeymapError, resolve_keymap
 from .common import (
     _is_path_within,
     build_launch_command,
@@ -1218,19 +1219,41 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="runtime_send_text",
-            description="Send a string of text into the running emulation by sending key events for each character. Handles uppercase (via Shift), symbols, and common whitespace (space, newline as Return, tab). Use this for entering commands like 'dir' or filenames. For special keys like F1 or Return, use runtime_send_key instead. Requires Amiberry to be running with IPC enabled.",
+            description="Send a string of text into the running emulation by pressing raw keys for each character. The guest's active AmigaOS keymap translates the raw keys, so the characters that arrive depend on that keymap: this tool assumes the US keymap unless you pass 'keymap' (or set AMIBERRY_KEYMAP) with a copy of the keymap file the guest uses. Handles Shift, Alt, dead-key accents, space, newline as Return, and tab. Characters the keymap cannot produce are skipped and named in the result. Use this for entering commands like 'dir' or filenames. For special keys like F1, use runtime_send_key; to insert longer text or characters this cannot type, use runtime_paste_text. Requires Amiberry to be running with IPC enabled.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Text to type. Supports letters (a-z, A-Z), digits (0-9), common punctuation, space, and newline (\\n for Return). Example: 'dir\\n' types 'dir' and presses Return.",
+                        "description": "Text to type (ISO-8859-1 characters the keymap can produce). Example: 'dir\\n' types 'dir' and presses Return.",
+                    },
+                    "keymap": {
+                        "type": "string",
+                        "description": "Host path to an AmigaOS keymap file matching the keymap active in the guest, for example a copy of DEVS:Keymaps/e or a file on a directory-mounted hard drive. Defaults to the AMIBERRY_KEYMAP environment variable, then to the US keymap. An unreadable or invalid file is an error.",
                     },
                     "delay_ms": {
                         "type": "integer",
                         "description": "Delay in milliseconds between key events (default: 50). Increase for slower machines or if characters are dropped.",
                         "minimum": 10,
                         "maximum": 1000,
+                    },
+                },
+                "required": ["text"],
+            },
+        ),
+        Tool(
+            name="runtime_paste_text",
+            description="Paste text into the running guest: the text is placed on the guest clipboard and Right Amiga+V is pressed. Unlike runtime_send_text this needs no keymap. The guest receives ISO-8859-1 text: typographic quotes and dashes become ASCII, other characters outside Latin-1 become '?'. The focused guest application must support pasting (a Shell does through ConClip). Needs an Amiberry with SET_CLIPBOARD support, clipboard sharing enabled, and the uae boot ROM/filesystem loaded in the guest. Does not change the host clipboard.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Text to paste.",
+                    },
+                    "press_return": {
+                        "type": "boolean",
+                        "description": "Press Return after pasting (default: false).",
                     },
                 },
                 "required": ["text"],
@@ -3531,14 +3554,35 @@ async def _handle_runtime_send_text(arguments: Any) -> list:
     delay_ms = arguments.get("delay_ms", 50)
     delay = delay_ms / 1000.0
 
+    try:
+        keymap = await asyncio.to_thread(resolve_keymap, arguments.get("keymap"))
+    except KeymapError as e:
+        return _text_result(f"Keymap error: {e}")
+
     async def _cb(client):
-        typed, skipped = await client.send_text(text, delay=delay)
+        result = await client.send_text(text, delay=delay, keymap=keymap)
         preview = text[:40] + ("..." if len(text) > 40 else "")
         preview = preview.replace("\n", "\\n").replace("\t", "\\t")
-        msg = f"Typed {typed} character(s) from '{preview}'."
-        if skipped:
-            msg += f" ({skipped} unsupported character(s) skipped.)"
+        msg = f"Typed {result.typed} character(s) from '{preview}' ({keymap.name} keymap)."
+        if result.skipped_count:
+            msg += (
+                f" Skipped {result.skipped_count} character(s) the keymap "
+                f"cannot produce: {result.describe_skipped()}."
+            )
         return msg
+
+    return await _ipc_call(_cb)
+
+
+async def _handle_runtime_paste_text(arguments: Any) -> list:
+    """Handle runtime_paste_text tool."""
+    text = arguments["text"]
+    press_return = bool(arguments.get("press_return", False))
+
+    async def _cb(client):
+        await client.paste_text(text, press_return=press_return)
+        suffix = " and pressed Return" if press_return else ""
+        return f"Pasted {len(text)} character(s) into the guest{suffix}."
 
     return await _ipc_call(_cb)
 
@@ -5165,6 +5209,7 @@ _TOOL_DISPATCH: dict[str, Any] = {
     "runtime_set_mouse_speed": partial(_handle_arg_bool, "runtime_set_mouse_speed"),
     "runtime_send_key": _handle_runtime_send_key,
     "runtime_send_text": _handle_runtime_send_text,
+    "runtime_paste_text": _handle_runtime_paste_text,
     "runtime_ping": partial(_handle_no_arg_bool, "runtime_ping"),
     "runtime_help": _handle_runtime_help,
     "runtime_monitor": _handle_runtime_monitor,

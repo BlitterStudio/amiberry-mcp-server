@@ -11,6 +11,7 @@ socket and the Windows pipe carry the same line protocol.
 """
 
 import asyncio
+import base64
 import importlib
 import os
 import sys
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from .amiga_keymap import RAW_RETURN, US_KEYMAP, Keymap, Stroke
 from .monitor import apply_debug_status, parse_json_reply, validate_monitor_text
 
 _MAX_RESPONSE_SIZE = 1024 * 1024
@@ -201,6 +203,53 @@ class ConfigUpdateReason(str, Enum):
     NONE = "none"
     INPUT_CONFIG_CONFLICT = "input_config_conflict"
     MALFORMED_REQUEST = "malformed_request"
+
+
+@dataclass(frozen=True)
+class TypedText:
+    """Outcome of typing a string: what was typed and what could not be."""
+
+    typed: int
+    skipped_count: int
+    skipped_chars: str  # each skipped character once, in order of first use
+
+    def describe_skipped(self) -> str:
+        """Name the skipped characters, e.g. "'€', U+0007"."""
+        names = [
+            repr(c) if c.isprintable() else f"U+{ord(c):04X}"
+            for c in self.skipped_chars
+        ]
+        return ", ".join(names)
+
+
+@dataclass(frozen=True)
+class ClipboardState:
+    """Whether the guest clipboard is ready and has text still waiting."""
+
+    ready: bool
+    pending: bool
+
+
+_RAW_RIGHT_AMIGA = 0x67
+_RAW_V = 0x34
+_CLIPBOARD_POLL_INTERVAL = 0.05
+
+
+def _clipboard_error(command: str, data: list[str]) -> CommandError:
+    """Turn a failed clipboard command into an error that says what to do."""
+    detail = "\t".join(data) if data else "unknown error"
+    if detail.lower().startswith("unknown command"):
+        return CommandError(
+            f"This Amiberry does not support {command}. "
+            "Pasting needs a newer Amiberry build."
+        )
+    hint = ""
+    if any(word in detail.lower() for word in ("clipboard", "sharing", "ready")):
+        hint = (
+            " Pasting needs clipboard sharing enabled and the uae boot ROM"
+            " loaded in the guest."
+        )
+    return CommandError(f"{command} failed: {detail}.{hint}")
 
 
 @dataclass(frozen=True)
@@ -810,115 +859,6 @@ AMIGA_KEY_MAP: dict[str, int] = {
     "help": 0x5F,
 }
 
-# Character to (keycode, needs_shift) mapping for send_text support
-# Maps printable ASCII characters to their Amiga key + shift state
-_CHAR_TO_KEY: dict[str, tuple[int, bool]] = {
-    # Lowercase letters (no shift)
-    "a": (0x20, False),
-    "b": (0x35, False),
-    "c": (0x33, False),
-    "d": (0x22, False),
-    "e": (0x12, False),
-    "f": (0x23, False),
-    "g": (0x24, False),
-    "h": (0x25, False),
-    "i": (0x17, False),
-    "j": (0x26, False),
-    "k": (0x27, False),
-    "l": (0x28, False),
-    "m": (0x37, False),
-    "n": (0x36, False),
-    "o": (0x18, False),
-    "p": (0x19, False),
-    "q": (0x10, False),
-    "r": (0x13, False),
-    "s": (0x21, False),
-    "t": (0x14, False),
-    "u": (0x16, False),
-    "v": (0x34, False),
-    "w": (0x11, False),
-    "x": (0x32, False),
-    "y": (0x15, False),
-    "z": (0x31, False),
-    # Uppercase letters (shift)
-    "A": (0x20, True),
-    "B": (0x35, True),
-    "C": (0x33, True),
-    "D": (0x22, True),
-    "E": (0x12, True),
-    "F": (0x23, True),
-    "G": (0x24, True),
-    "H": (0x25, True),
-    "I": (0x17, True),
-    "J": (0x26, True),
-    "K": (0x27, True),
-    "L": (0x28, True),
-    "M": (0x37, True),
-    "N": (0x36, True),
-    "O": (0x18, True),
-    "P": (0x19, True),
-    "Q": (0x10, True),
-    "R": (0x13, True),
-    "S": (0x21, True),
-    "T": (0x14, True),
-    "U": (0x16, True),
-    "V": (0x34, True),
-    "W": (0x11, True),
-    "X": (0x32, True),
-    "Y": (0x15, True),
-    "Z": (0x31, True),
-    # Numbers (no shift)
-    "1": (0x01, False),
-    "2": (0x02, False),
-    "3": (0x03, False),
-    "4": (0x04, False),
-    "5": (0x05, False),
-    "6": (0x06, False),
-    "7": (0x07, False),
-    "8": (0x08, False),
-    "9": (0x09, False),
-    "0": (0x0A, False),
-    # Shifted number row symbols (US layout)
-    "!": (0x01, True),
-    "@": (0x02, True),
-    "#": (0x03, True),
-    "$": (0x04, True),
-    "%": (0x05, True),
-    "^": (0x06, True),
-    "&": (0x07, True),
-    "*": (0x08, True),
-    "(": (0x09, True),
-    ")": (0x0A, True),
-    # Punctuation (no shift)
-    "-": (0x0B, False),
-    "=": (0x0C, False),
-    "\\": (0x0D, False),
-    "[": (0x1A, False),
-    "]": (0x1B, False),
-    ";": (0x29, False),
-    "'": (0x2A, False),
-    ",": (0x38, False),
-    ".": (0x39, False),
-    "/": (0x3A, False),
-    "`": (0x00, False),
-    # Shifted punctuation
-    "_": (0x0B, True),
-    "+": (0x0C, True),
-    "|": (0x0D, True),
-    "{": (0x1A, True),
-    "}": (0x1B, True),
-    ":": (0x29, True),
-    '"': (0x2A, True),
-    "<": (0x38, True),
-    ">": (0x39, True),
-    "?": (0x3A, True),
-    "~": (0x00, True),
-    # Whitespace
-    " ": (0x40, False),
-    "\n": (0x44, False),
-    "\t": (0x42, False),
-}
-
 
 def resolve_key_name(key: str) -> int:
     """
@@ -998,6 +938,10 @@ class AmiberryIPCClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._connection_lock = asyncio.Lock()
+        # Held across a whole typing or paste sequence, so two callers on one
+        # instance cannot interleave keystrokes or replace each other's
+        # clipboard text before it is pasted.
+        self._input_lock = asyncio.Lock()
 
     async def __aenter__(self) -> "AmiberryIPCClient":
         return self
@@ -1704,52 +1648,159 @@ class AmiberryIPCClient:
         success, _ = await self._send_command("SEND_KEY", str(keycode), state)
         return success
 
-    async def send_text(self, text: str, delay: float = 0.05) -> tuple[int, int]:
+    async def send_text(
+        self, text: str, delay: float = 0.05, keymap: Keymap | None = None
+    ) -> TypedText:
         """
-        Type a string of text by sending key press/release events.
+        Type a string of text by sending raw key press/release events.
 
-        Maps each character to its Amiga keycode, handling shift for
-        uppercase letters and shifted symbols. Unsupported characters
-        are silently skipped.
+        The guest's own keymap turns raw keys into characters, so ``keymap``
+        must describe the keymap active in the guest. Each character is sent as
+        the keystrokes the keymap lists for it: qualifiers down, key down and
+        up, qualifiers up in reverse. Characters the keymap cannot produce are
+        skipped and reported in the result.
 
         Args:
             text: The text to type.
             delay: Delay in seconds between key events (default: 0.05).
+            keymap: Keymap to type with (default: US).
 
         Returns:
-            Tuple of (chars_typed, chars_skipped).
+            Counts of typed and skipped characters, and which were skipped.
         """
+        table = keymap or US_KEYMAP
         typed = 0
-        skipped = 0
-        shift_code = AMIGA_KEY_MAP["left_shift"]
+        skipped_count = 0
+        skipped: dict[str, None] = {}
 
-        for char in text:
-            mapping = _CHAR_TO_KEY.get(char)
-            if mapping is None:
-                skipped += 1
-                continue
+        async with self._input_lock:
+            for char in text:
+                strokes = table.strokes_for(char)
+                if strokes is None:
+                    skipped_count += 1
+                    skipped[char] = None
+                    continue
+                await self._press_strokes(strokes, delay)
+                typed += 1
 
-            keycode, needs_shift = mapping
+        return TypedText(typed, skipped_count, "".join(skipped))
 
-            # Press shift if needed
-            if needs_shift:
-                await self.send_key(shift_code, True)
-                await asyncio.sleep(delay)
+    async def _press_strokes(self, strokes: tuple[Stroke, ...], delay: float) -> None:
+        """Press each stroke: qualifiers down, key down and up, qualifiers up.
 
-            # Press and release the key
-            await self.send_key(keycode, True)
-            await asyncio.sleep(delay)
-            await self.send_key(keycode, False)
-            await asyncio.sleep(delay)
+        Keys still down when this is cancelled or a command fails are released,
+        so the guest is never left with a held key. A key counts as released
+        only once Amiberry has confirmed it.
 
-            # Release shift if it was pressed
-            if needs_shift:
-                await self.send_key(shift_code, False)
-                await asyncio.sleep(delay)
+        Raises:
+            CommandError: If Amiberry refuses a key press or release.
+        """
+        held: list[int] = []
+        try:
+            for raw, qualifiers in strokes:
+                for key in (*qualifiers, raw):
+                    held.append(key)
+                    if not await self.send_key(key, True):
+                        raise CommandError(f"SEND_KEY failed to press key 0x{key:02X}")
+                    await asyncio.sleep(delay)
+                for key in (raw, *reversed(qualifiers)):
+                    if not await self.send_key(key, False):
+                        raise CommandError(
+                            f"SEND_KEY failed to release key 0x{key:02X}"
+                        )
+                    held.remove(key)
+                    await asyncio.sleep(delay)
+        finally:
+            for key in reversed(held):
+                try:
+                    await self.send_key(key, False)
+                except (IPCError, OSError):
+                    pass  # The original failure is the one to report.
 
-            typed += 1
+    async def set_clipboard(self, text: str) -> None:
+        """Hand text to the guest clipboard (SET_CLIPBOARD, UTF-8 over base64).
 
-        return typed, skipped
+        This does not touch the host clipboard. Like ``monitor()``, it uses the
+        socket transport only.
+
+        Raises:
+            ValueError: If the text is empty.
+            CommandError: If Amiberry refuses the text or does not know the
+                command.
+        """
+        if not text:
+            raise ValueError("Clipboard text must not be empty")
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        success, data = await self._send_socket_command("SET_CLIPBOARD", encoded)
+        if not success:
+            raise _clipboard_error("SET_CLIPBOARD", data)
+
+    async def get_clipboard_state(self) -> ClipboardState:
+        """Ask whether the guest clipboard is ready and has text waiting.
+
+        Raises:
+            CommandError: If the command fails or the reply has no ready and
+                pending fields.
+        """
+        success, data = await self._send_socket_command("GET_CLIPBOARD_STATE")
+        if not success:
+            raise _clipboard_error("GET_CLIPBOARD_STATE", data)
+        fields = _parse_kv_response(data)
+        if fields.get("ready") not in ("0", "1") or fields.get("pending") not in (
+            "0",
+            "1",
+        ):
+            raise CommandError(f"Unexpected GET_CLIPBOARD_STATE reply: {data}")
+        return ClipboardState(fields["ready"] == "1", fields["pending"] == "1")
+
+    async def paste_text(
+        self,
+        text: str,
+        press_return: bool = False,
+        timeout: float = 5.0,
+        delay: float = 0.05,
+    ) -> None:
+        """Paste text into the guest: set its clipboard, then press Right Amiga+V.
+
+        Waits until the guest clipboard.device holds the text before pasting.
+        The focused guest application must support pasting.
+
+        Args:
+            text: Text to paste.
+            press_return: Press Return after the paste.
+            timeout: Seconds to wait for the text to reach the guest clipboard.
+            delay: Delay in seconds between key events.
+
+        Raises:
+            ValueError: If the text is empty.
+            CommandError: If the clipboard is unavailable or never takes the text.
+        """
+        async with self._input_lock:
+            await self.set_clipboard(text)
+
+            deadline = time.monotonic() + timeout
+            while True:
+                state = await self.get_clipboard_state()
+                if not state.ready:
+                    raise CommandError(
+                        "The guest clipboard is not ready. Pasting needs clipboard "
+                        "sharing enabled and the uae boot ROM loaded in the guest."
+                    )
+                if not state.pending:
+                    break
+                if time.monotonic() >= deadline:
+                    raise CommandError(
+                        f"The text did not reach the guest clipboard within "
+                        f"{timeout:g} seconds. Is the guest running and not paused?"
+                    )
+                await asyncio.sleep(_CLIPBOARD_POLL_INTERVAL)
+
+            await self._press_strokes(((_RAW_V, (_RAW_RIGHT_AMIGA,)),), delay)
+
+            if press_return:
+                # Give the application time to take the pasted text first.
+                await asyncio.sleep(max(delay, 0.2))
+                await self._press_strokes(((RAW_RETURN, ()),), delay)
 
     async def read_memory(self, address: int, width: int = 1) -> int | None:
         """

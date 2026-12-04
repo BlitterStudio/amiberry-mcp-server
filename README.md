@@ -208,7 +208,7 @@ tree still show up.
 
 ## MCP tools
 
-The server exposes 150 tools. Tools whose names start with `runtime_` act on a
+The server exposes 151 tools. Tools whose names start with `runtime_` act on a
 running emulation over IPC; the rest work on files and processes.
 
 ### Configurations and files
@@ -349,7 +349,8 @@ running emulation over IPC; the rest work on files and processes.
 | Tool | Description |
 |------|-------------|
 | `runtime_send_key` | Press, release, or tap a key by name (`space`, `return`, `f1`) or scancode |
-| `runtime_send_text` | Type a string, adding Shift for capitals and symbols |
+| `runtime_send_text` | Type a string through raw keys, using the US keymap or the one given in `keymap` ([details](#keyboard-layouts-and-pasting)) |
+| `runtime_paste_text` | Paste text through the guest clipboard with Right Amiga+V ([requirements](#keyboard-layouts-and-pasting)) |
 | `runtime_send_mouse` | Send mouse movement and button presses |
 | `runtime_set_mouse_speed` | Set mouse sensitivity (10-200) |
 | `runtime_get_mouse_speed` | Get mouse sensitivity |
@@ -507,6 +508,43 @@ resize and after a restart all behaved as specified, with held buttons read
 back from the emulated CIA registers. Automated tests cover the action
 contract and coordinate geometry; each release is also checked against a
 live Amiberry separately.
+
+## Keyboard layouts and pasting
+
+`runtime_send_text` sends raw key presses. The keymap active in the guest turns
+them into characters, so on a guest with, say, a Spanish keymap a US-typed `:`
+arrives as `Ñ`. Tell the tool which keymap the guest uses and it presses the
+keys that produce each character there, including Shift, Alt and dead-key
+accents (`é` is the acute key followed by `e`).
+
+- Pass `keymap` with a host path to an AmigaOS keymap file. This is the file the
+  guest loads with `SetMap`, `SetKeyboard` or the Input preferences, for example
+  a copy of `DEVS:Keymaps/e` or the file from an Aminet keymap archive. A file
+  on a directory-mounted hard drive works too, using its host path.
+- Set the `AMIBERRY_KEYMAP` environment variable to use a keymap by default.
+  The `keymap` argument overrides it.
+- With neither, the US keymap is assumed.
+- An unreadable or invalid keymap file is an error. The tool never falls back
+  to US. Keymap files are limited to 64 KiB and parsed ones are cached.
+- Characters the keymap cannot produce, and anything above U+00FF, are skipped
+  and listed in the result.
+
+`runtime_paste_text` avoids keymaps altogether: it places the text on the guest
+clipboard and presses Right Amiga+V. It needs:
+
+- an Amiberry build that has the `SET_CLIPBOARD` and `GET_CLIPBOARD_STATE` IPC
+  commands (an older build answers with a message saying so),
+- clipboard sharing enabled in the Amiberry configuration,
+- the uae boot ROM and filesystem active in the guest, which provide the
+  clipboard task,
+- a focused guest application that pastes on Right Amiga+V. A Shell does when
+  ConClip runs.
+
+The guest receives the text in ISO-8859-1. Typographic quotes and dashes become
+their ASCII forms and other characters outside Latin-1 arrive as `?`. The tool
+does not change the host clipboard and, like `runtime_monitor`, works over the
+Unix socket or Windows pipe only, not D-Bus. Set `press_return` to press Return
+after the paste.
 
 ## Example prompts
 
@@ -718,7 +756,8 @@ Memory changes take effect after a reset.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/runtime/key` | POST | Send a key (keycode and state) |
-| `/runtime/type` | POST | Type a string |
+| `/runtime/type` | POST | Type a string (optional `keymap` path) |
+| `/runtime/paste` | POST | Paste text through the guest clipboard |
 | `/runtime/mouse` | POST | Send mouse input |
 | `/runtime/mouse-speed` | GET | Mouse sensitivity |
 | `/runtime/mouse-speed` | POST | Set mouse sensitivity |
@@ -848,10 +887,11 @@ amiberry-mcp-server/
 │   ├── config.py          # platform detection and paths
 │   ├── common.py          # shared helpers (launch, scan, validation)
 │   ├── shared_state.py    # process state, IPC client caching, launch helpers
-│   ├── server.py          # MCP server (150 tools)
+│   ├── server.py          # MCP server (151 tools)
 │   ├── http_server.py     # HTTP API (FastAPI)
 │   ├── ipc_client.py      # IPC client (Unix socket, named pipe, D-Bus)
 │   ├── monitor.py         # MONITOR command builders and reply parsing
+│   ├── amiga_keymap.py    # AmigaOS keymap parser and typing tables
 │   ├── gui_automation.py  # screenshot capture registry and GUI actions
 │   ├── uae_config.py      # .uae parser and generator
 │   ├── savestate.py       # .uss metadata parser
