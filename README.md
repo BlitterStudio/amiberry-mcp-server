@@ -13,6 +13,8 @@ Gemini/Antigravity. For other clients, see [Other MCP clients](#other-mcp-client
 A separate HTTP API exposes the same functions as REST endpoints for scripts,
 home automation, and voice assistants.
 
+<!-- mcp-name: io.github.BlitterStudio/amiberry-mcp-server -->
+
 ## Features
 
 **Files and launching**
@@ -85,6 +87,11 @@ needs the `http` extra:
 ```bash
 uvx --from "amiberry-mcp-server[http]" amiberry-http
 ```
+
+The server is also listed in the
+[official MCP Registry](https://registry.modelcontextprotocol.io) as
+`io.github.BlitterStudio/amiberry-mcp-server`, so clients and catalogues that
+read the registry can find and install it from there.
 
 ### pipx or pip
 
@@ -1146,14 +1153,19 @@ built wheel.
 
 ### Releasing
 
-1. Set the new version in `pyproject.toml` and in `src/amiberry_mcp/__init__.py`.
+1. Set the new version in `pyproject.toml`, `src/amiberry_mcp/__init__.py`,
+   and both `version` fields of `server.json` (`tests/test_version.py` checks
+   that they agree).
 2. Add the release text as `.github/release-notes/vX.Y.Z.md`.
 3. Merge to `main`, then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
-The release workflow checks that the tag matches the version in
-`pyproject.toml`, builds the sdist and wheel, tests the installed wheel,
-publishes it to PyPI through trusted publishing (the `pypi` environment), and
-creates the GitHub release with the notes file and the built files attached.
+The release workflow checks that the tag matches those versions, builds the
+sdist and wheel, tests the installed wheel, publishes it to PyPI through
+trusted publishing (the `pypi` environment), creates the GitHub release with
+the notes file and the built files attached, and publishes `server.json` to
+the MCP Registry, signing in with the workflow's GitHub OIDC token. The
+registry checks ownership through the `mcp-name:` comment at the top of this
+README, which PyPI shows as the package description.
 
 Project layout:
 
