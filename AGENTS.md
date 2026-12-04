@@ -5,7 +5,7 @@
 MCP (Model Context Protocol) server for controlling the Amiberry Amiga emulator from any MCP-compatible AI assistant (Claude Desktop, Claude Code, Codex, Gemini/Antigravity, Cursor, Cline, etc.).
 Python 3.10+ project using `hatchling` build system with `ruff` for linting/formatting and `pytest` for testing.
 
-**Source layout**: `src/amiberry_mcp/` (package), `tests/` (flat test dir), `scripts/` (shell installers).
+**Source layout**: `src/amiberry_mcp/` (package), `tests/` (flat test dir), `scripts/` (shell installers, `smoke_wheel.py`), `.github/` (workflows, release notes).
 
 Key modules:
 - `server.py` — MCP server with 154 tools, data-driven handler dispatch (~5500 lines)
@@ -44,9 +44,18 @@ ruff format src/ tests/            # Format (black-compatible, 88 char line leng
 ruff format --check src/ tests/    # Check formatting without modifying
 
 # Run servers
-amiberry-mcp                       # MCP server (stdio transport)
+amiberry-mcp-server                # MCP server (stdio transport); `amiberry-mcp` is an alias
 amiberry-http                      # HTTP API server (localhost:8080)
+python -m amiberry_mcp.server      # same MCP server, without the console script
 ```
+
+## CI and Releases
+
+- `.github/workflows/ci.yml` runs on pull requests and pushes to `main`: ruff check, ruff format check and pytest on Linux, macOS and Windows with Python 3.10 and 3.13, plus a job that builds the sdist and wheel, runs `twine check --strict`, installs the wheel into a fresh venv and runs `scripts/smoke_wheel.py`.
+- `scripts/smoke_wheel.py` needs no Amiberry. It starts the installed `amiberry-mcp-server` over stdio (initialize, tools/list, clean exit on EOF) and, with the `http` extra, requests `GET /` from the HTTP app. Run it with the interpreter of the environment under test.
+- `.github/workflows/release.yml` runs on `v*` tags: it checks the tag against the `pyproject.toml` version, requires `.github/release-notes/<tag>.md` and a tagged commit on `main`, builds, tests the installed wheel, publishes to PyPI by trusted publishing (environment `pypi`, no token in the repo) and creates the GitHub release from the notes file.
+- Release procedure: bump the version in `pyproject.toml` and `src/amiberry_mcp/__init__.py` (`tests/test_version.py` keeps them equal), add `.github/release-notes/vX.Y.Z.md`, merge to `main`, push tag `vX.Y.Z`.
+- The console scripts point at `server.run` (sync, wraps `asyncio.run(main())`) and `http_server.main`. `server.main` is a coroutine function and must not be a script target.
 
 ## Test Conventions
 
