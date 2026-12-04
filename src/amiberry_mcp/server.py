@@ -2212,8 +2212,8 @@ async def list_tools() -> list[Tool]:
                 "remote 127.0.0.1:<port>. The server listens on 127.0.0.1 "
                 "only and has no authentication. While it is on, the CPU runs "
                 "on the main thread. While a GDB client is connected, IPC "
-                "monitor state changes (runtime_monitor, breakpoints set over "
-                "IPC) are refused, and GDB connections are refused while IPC "
+                "monitor state changes (runtime_monitor and the typed monitor "
+                "tools) are refused, and GDB connections are refused while IPC "
                 "holds monitor state. This is a run-time preference like the "
                 "GUI checkbox: it is kept only if the configuration is saved."
             ),

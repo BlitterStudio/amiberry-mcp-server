@@ -641,13 +641,17 @@ Memory addresses are physical. Nothing here loads symbols from Amiga hunk
 files: addresses come from `monitor segments` and from your own build output.
 
 **IPC and GDB share the monitor state.** While a GDB client is connected,
-Amiberry refuses IPC changes to that state, which means state-changing
-`runtime_monitor` calls and the typed monitor tools, and breakpoints set over
-IPC. A GDB connection is refused while IPC holds monitor state, for example an
-armed `runtime_process_break`, a watch, a condition, an exception mask, history
-recording, or captured guest output. Clear that state (`runtime_process_break`
-with `clear`, `runtime_watch` with `remove`, and so on) before attaching, or
-set it from the GDB side with `monitor` commands instead.
+Amiberry refuses IPC changes to that state: state-changing `runtime_monitor`
+calls and the typed monitor tools. A GDB connection is refused while IPC holds
+monitor state, for example an armed `runtime_process_break`, a watch, a
+condition, an exception mask, history recording, or captured guest output.
+Pause the emulation (`pause_emulation`), clear that state
+(`runtime_process_break` with `clear`, `runtime_watch` with `remove`, and so
+on) and resume before attaching, or set it from the GDB side with `monitor`
+commands instead. PC breakpoints from `runtime_set_breakpoint` are not part of
+that state: they are accepted while GDB is attached, stay active, and still
+stop the CPU in Amiberry's own debugger after GDB detaches, so clear them
+with `runtime_clear_breakpoint` when you are done.
 
 **Security and threading.** The server listens on 127.0.0.1 only and accepts
 one client at a time. It has no authentication: any local process that
@@ -663,20 +667,26 @@ emulation runs on the main thread instead of a CPU thread of its own.
 3. In GDB, run `monitor process-break name MYPROGRAM`, then `continue`. The
    first command arms a one-shot stop at the entry of that AmigaDOS program.
    Setting it from GDB keeps IPC out of the monitor state.
-4. Start the program in the guest, for example by typing its name in a Shell.
-   The CPU stops at the program's entry and GDB reports it.
-5. Run `monitor segments` for the loaded segments and their load addresses.
-   Use them to place breakpoints (`break *0x...`) and to read code with
-   `x/i $pc` or `x/20i 0x...`. Then `stepi`, `continue`, `info registers`,
-   and watchpoints work as in any GDB session.
+4. Start the program in the guest, for example by typing its name in a Shell
+   (`runtime_send_text` works while GDB is attached and the CPU runs). The
+   CPU stops at the program's entry and GDB reports it as a `SIGTRAP`.
+5. Run `monitor segments` for the loaded segments. Their addresses are
+   decimal; the entry PC is the first segment's address. Use them to place
+   breakpoints (`break *0x...`) and to read code with `x/i $pc` or
+   `x/20i 0x...`. Then `stepi`, `continue`, `info registers`, and watchpoints
+   work as in any GDB session.
 6. `detach` when done. The emulation resumes.
 
 Without a GDB client, the same steps work through IPC. Pause the emulation,
 call `runtime_process_break` with `name`, resume, and start the program. When
 `runtime_debug_status` shows `stopped=1` with a `reason` that begins
 `T05winuae-entry`, call `runtime_segments`, set breakpoints, step, and read
-registers with the tools above, then `runtime_debug_continue`. A process break
-that has not fired is still monitor state; clear it before attaching GDB.
+registers with the tools above, then `runtime_debug_continue`.
+`runtime_debug_step` returns before the step has run: wait until
+`runtime_debug_status` shows the CPU stopped again before reading registers or
+continuing, or the read shows the old PC and the continue fails. A process
+break that has not fired is still monitor state; clear it before attaching
+GDB.
 
 ## Example prompts
 
