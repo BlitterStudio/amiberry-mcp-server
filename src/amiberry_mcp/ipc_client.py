@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any
 
 from .amiga_keymap import RAW_RETURN, US_KEYMAP, Keymap, Stroke
+from .common import validate_gdb_port
 from .monitor import apply_debug_status, parse_json_reply, validate_monitor_text
 
 _MAX_RESPONSE_SIZE = 1024 * 1024
@@ -228,6 +229,97 @@ class ClipboardState:
 
     ready: bool
     pending: bool
+
+
+@dataclass(frozen=True)
+class GdbServerStatus:
+    """State of Amiberry's GDB remote server.
+
+    ``enabled`` is the preference, ``listening`` says whether the listener
+    socket is open, and ``connected`` whether a GDB client is attached.
+    ``error`` is Amiberry's listen failure text, when it reports one.
+    """
+
+    enabled: bool
+    port: int
+    listening: bool
+    connected: bool
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the fields as a JSON-ready dictionary."""
+        result: dict[str, Any] = {
+            "enabled": self.enabled,
+            "port": self.port,
+            "listening": self.listening,
+            "connected": self.connected,
+        }
+        if self.error:
+            result["error"] = self.error
+        return result
+
+    def connect_hint(self) -> str:
+        """Return the GDB commands that attach to the server on its port."""
+        return (
+            "Connect with m68k-amigaos-gdb, m68k-elf-gdb or gdb-multiarch: "
+            "set endian big, set architecture m68k, "
+            f"target remote 127.0.0.1:{self.port}"
+        )
+
+    def summary(self) -> str:
+        """Describe the state in one sentence for a person or an assistant."""
+        if not self.enabled:
+            return f"GDB server is disabled (port {self.port})."
+        if self.connected:
+            return (
+                f"GDB server is enabled on port {self.port} and a client is connected."
+            )
+        if self.listening:
+            return f"GDB server is listening on 127.0.0.1:{self.port}."
+        reason = (
+            f" Amiberry reports: {self.error}."
+            if self.error
+            else " The port may already be in use, or the emulation is not running."
+        )
+        return f"GDB server is enabled on port {self.port} but not listening.{reason}"
+
+
+def _gdb_error(command: str, data: list[str]) -> CommandError:
+    """Turn a failed GDB server command into an error that says what to do."""
+    detail = "\t".join(data) if data else "unknown error"
+    if detail.lower().startswith("unknown command"):
+        return CommandError(
+            f"This Amiberry does not support {command}. It needs an Amiberry "
+            "build with the GDB_SERVER_* IPC commands. On Amiberry 8.4.1 or "
+            "later the GDB server can still be enabled at launch (the gdb_port "
+            "launch argument, or -s debugging_features=gdbserver -s "
+            "gdb_port=<port>) or in the GUI's Miscellaneous panel."
+        )
+    return CommandError(f"{command} failed: {detail}")
+
+
+def _parse_gdb_flag(fields: dict[str, str], name: str) -> bool:
+    """Parse a ``0``/``1`` flag from a GDB_SERVER_STATUS reply."""
+    if name not in fields:
+        raise CommandError(f"GDB_SERVER_STATUS reply has no {name} field")
+    value = fields[name]
+    if value not in ("0", "1"):
+        raise CommandError(f"Invalid flag for {name}: {value!r}")
+    return value == "1"
+
+
+def _parse_gdb_status(data: list[str]) -> GdbServerStatus:
+    """Build a ``GdbServerStatus`` from ``GDB_SERVER_STATUS`` reply fields."""
+    fields = _parse_kv_response(data)
+    if "port" not in fields:
+        raise CommandError("GDB_SERVER_STATUS reply has no port field")
+    return GdbServerStatus(
+        enabled=_parse_gdb_flag(fields, "enabled"),
+        port=_parse_strict_int(fields, "port", minimum=0, maximum=65535),
+        listening=_parse_gdb_flag(fields, "listening"),
+        connected=_parse_gdb_flag(fields, "connected"),
+        error=fields.get("error") or None,
+    )
 
 
 _RAW_RIGHT_AMIGA = 0x67
@@ -2069,6 +2161,65 @@ class AmiberryIPCClient:
     async def monitor_json(self, text: str) -> Any:
         """Run a monitor command whose reply is one JSON line."""
         return parse_json_reply(await self.monitor(text))
+
+    async def gdb_server_status(self) -> GdbServerStatus:
+        """Read the GDB server state with ``GDB_SERVER_STATUS``.
+
+        Like ``monitor()``, this is socket/pipe only: the D-Bus interface has no
+        GDB server methods.
+
+        Raises:
+            CommandError: If Amiberry rejects the command (an unknown command
+                means a build without the GDB_SERVER_* commands) or the reply
+                lacks a field.
+        """
+        success, data = await self._send_socket_command("GDB_SERVER_STATUS")
+        if not success:
+            raise _gdb_error("GDB_SERVER_STATUS", data)
+        return _parse_gdb_status(data)
+
+    async def gdb_server_enable(self, port: int | None = None) -> None:
+        """Turn the GDB server on, optionally on another port.
+
+        The listener opens on Amiberry's next server poll, so this returns
+        before it listens. Use ``wait_for_gdb_listener()`` to find out.
+
+        Raises:
+            ValueError: If ``port`` is not 1-65535.
+            CommandError: If Amiberry rejects the command.
+        """
+        args = () if port is None else (str(validate_gdb_port(port, "port")),)
+        success, data = await self._send_socket_command("GDB_SERVER_ENABLE", *args)
+        if not success:
+            raise _gdb_error("GDB_SERVER_ENABLE", data)
+
+    async def gdb_server_disable(self) -> None:
+        """Turn the GDB server off, disconnecting any client.
+
+        Raises:
+            CommandError: If Amiberry rejects the command.
+        """
+        success, data = await self._send_socket_command("GDB_SERVER_DISABLE")
+        if not success:
+            raise _gdb_error("GDB_SERVER_DISABLE", data)
+
+    async def wait_for_gdb_listener(
+        self, timeout: float = 3.0, interval: float = 0.1
+    ) -> GdbServerStatus:
+        """Poll ``GDB_SERVER_STATUS`` until the server listens or time runs out.
+
+        Returns:
+            The last status read. ``listening`` is false if the port could not
+            be opened or the emulation is not running yet.
+        """
+        polls = max(1, round(timeout / interval))
+        for attempt in range(polls):
+            status = await self.gdb_server_status()
+            if status.listening:
+                break
+            if attempt < polls - 1:
+                await asyncio.sleep(interval)
+        return status
 
     async def help(self) -> list[str]:
         """Get the list of IPC commands Amiberry accepts.

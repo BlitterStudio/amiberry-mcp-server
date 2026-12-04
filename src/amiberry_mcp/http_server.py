@@ -79,6 +79,7 @@ from .gui_automation import (
 from .ipc_client import (
     AmiberryIPCClient,
     CommandError,
+    GdbServerStatus,
     IPCConnectionError,
 )
 from .monitor import format_reply, validate_monitor_text
@@ -184,6 +185,17 @@ class LaunchRequest(BaseModel):
     disk_image: str | None = None
     lha_file: str | None = None
     autostart: bool = True
+    gdb_port: int | None = Field(
+        default=None,
+        ge=1,
+        le=65535,
+        strict=True,
+        description=(
+            "Start the GDB server on this port (Amiberry 8.4.1 or later). "
+            "Replaces other debugging_features values from the config for "
+            "this run."
+        ),
+    )
 
 
 class LaunchWithLoggingRequest(LaunchRequest):
@@ -526,6 +538,10 @@ class RuntimeMonitorRequest(BaseModel):
     text: str
 
 
+class RuntimeGdbServerEnableRequest(BaseModel):
+    port: int | None = Field(default=None, ge=1, le=65535, strict=True)
+
+
 class RuntimeClearBreakpointRequest(BaseModel):
     address: str
 
@@ -850,6 +866,7 @@ async def launch_amiberry(request: LaunchRequest):
         disk_image=request.disk_image,
         lha_file=request.lha_file,
         autostart=request.autostart,
+        gdb_port=request.gdb_port,
     )
 
     try:
@@ -976,6 +993,7 @@ async def launch_with_logging(request: LaunchWithLoggingRequest):
         lha_file=request.lha_file,
         autostart=request.autostart,
         with_logging=True,
+        gdb_port=request.gdb_port,
     )
 
     try:
@@ -3137,6 +3155,63 @@ _create_no_arg_ipc_endpoint(
 )
 
 
+def _gdb_server_response(
+    status: GdbServerStatus, *, success: bool = True
+) -> StatusResponse:
+    """Build the response for a GDB server status."""
+    data = status.as_dict()
+    if status.listening:
+        data["connect"] = status.connect_hint()
+    return StatusResponse(success=success, message=status.summary(), data=data)
+
+
+@app.get("/runtime/debug/gdb-server")
+async def runtime_debug_gdb_server_status():
+    """Report the GDB server state: enabled, port, listening, connected, error.
+
+    Needs an Amiberry with the GDB_SERVER_* IPC commands.
+    """
+    async with _ipc_context() as client:
+        try:
+            return _gdb_server_response(await client.gdb_server_status())
+        except CommandError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/runtime/debug/gdb-server/enable")
+async def runtime_debug_gdb_server_enable(
+    request: RuntimeGdbServerEnableRequest | None = None,
+):
+    """Turn the GDB server on, optionally on another port, then wait for it.
+
+    Polls the status for up to 3 seconds. ``success`` is false when the server
+    is enabled but not listening (port in use, or the emulation is not
+    running); ``data.error`` carries Amiberry's text when it reports one.
+    """
+    port = request.port if request else None
+    async with _ipc_context() as client:
+        try:
+            await client.gdb_server_enable(port)
+            status = await client.wait_for_gdb_listener()
+        except CommandError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _gdb_server_response(status, success=status.listening)
+
+
+@app.post("/runtime/debug/gdb-server/disable")
+async def runtime_debug_gdb_server_disable():
+    """Turn the GDB server off; an attached client is disconnected."""
+    async with _ipc_context() as client:
+        try:
+            await client.gdb_server_disable()
+        except CommandError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return StatusResponse(
+            success=True,
+            message="GDB server disabled. Any attached client was disconnected.",
+        )
+
+
 @app.get("/runtime/cpu/regs")
 async def runtime_get_cpu_regs():
     """
@@ -3985,6 +4060,7 @@ async def launch_and_wait_for_ipc(request: LaunchAndWaitRequest):
         lha_file=request.lha_file,
         autostart=request.autostart,
         with_logging=True,
+        gdb_port=request.gdb_port,
     )
 
     # Launch with logging

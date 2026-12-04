@@ -264,3 +264,142 @@ class TestRuntimeTextTools:
         assert "runtime_paste_text" in tools["runtime_send_text"].description
         assert tools["runtime_paste_text"].inputSchema["required"] == ["text"]
         assert "runtime_paste_text" in server._TOOL_DISPATCH
+
+
+class TestGdbServerTools:
+    """runtime_debug_gdb_server_* tools and the gdb_port launch argument."""
+
+    @staticmethod
+    def _text(result) -> str:
+        return " ".join(r.text for r in result)
+
+    @pytest.mark.asyncio
+    async def test_tools_are_listed_and_dispatched(self):
+        from amiberry_mcp import server
+
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        for name in (
+            "runtime_debug_gdb_server_status",
+            "runtime_debug_gdb_server_enable",
+            "runtime_debug_gdb_server_disable",
+        ):
+            assert name in tools
+            assert name in server._TOOL_DISPATCH
+        port = tools["runtime_debug_gdb_server_enable"].inputSchema["properties"]
+        assert port["port"]["maximum"] == 65535
+        for name in (
+            "launch_amiberry",
+            "launch_with_logging",
+            "launch_and_wait_for_ipc",
+        ):
+            assert "gdb_port" in tools[name].inputSchema["properties"]
+
+    @pytest.mark.asyncio
+    async def test_status_reports_fields_and_connect_steps(self):
+        from amiberry_mcp.ipc_client import GdbServerStatus
+        from amiberry_mcp.server import _handle_runtime_debug_gdb_server_status
+
+        client = MagicMock()
+        client.gdb_server_status = AsyncMock(
+            return_value=GdbServerStatus(True, 2345, True, False)
+        )
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_debug_gdb_server_status({})
+
+        text = self._text(result)
+        assert "listening on 127.0.0.1:2345" in text
+        assert "target remote 127.0.0.1:2345" in text
+
+    @pytest.mark.asyncio
+    async def test_enable_reports_not_listening_with_amiberrys_error(self):
+        from amiberry_mcp.ipc_client import GdbServerStatus
+        from amiberry_mcp.server import _handle_runtime_debug_gdb_server_enable
+
+        client = MagicMock()
+        client.gdb_server_enable = AsyncMock()
+        client.wait_for_gdb_listener = AsyncMock(
+            return_value=GdbServerStatus(True, 2345, False, False, "cannot listen")
+        )
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_debug_gdb_server_enable({"port": 2345})
+
+        client.gdb_server_enable.assert_awaited_once_with(2345)
+        text = self._text(result)
+        assert "not listening" in text
+        assert "cannot listen" in text
+        assert "target remote" not in text
+
+    @pytest.mark.asyncio
+    async def test_enable_with_a_bad_port_is_an_invalid_argument(self):
+        from amiberry_mcp.ipc_client import AmiberryIPCClient
+        from amiberry_mcp.server import _handle_runtime_debug_gdb_server_enable
+
+        client = AmiberryIPCClient(prefer_dbus=False, instance=0)
+        client._send_socket_command = AsyncMock()
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_debug_gdb_server_enable({"port": 70000})
+
+        assert "Invalid argument" in self._text(result)
+        client._send_socket_command.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_disable_reports_success_and_unknown_command(self):
+        from amiberry_mcp.ipc_client import CommandError
+        from amiberry_mcp.server import _handle_runtime_debug_gdb_server_disable
+
+        client = MagicMock()
+        client.gdb_server_disable = AsyncMock()
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_debug_gdb_server_disable({})
+        assert "disabled" in self._text(result)
+
+        client.gdb_server_disable = AsyncMock(
+            side_effect=CommandError("This Amiberry does not support it")
+        )
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_debug_gdb_server_disable({})
+        assert "does not support" in self._text(result)
+
+    @pytest.mark.asyncio
+    async def test_launch_amiberry_adds_the_gdb_options(self):
+        from amiberry_mcp import server
+
+        with patch.object(
+            server, "launch_and_store", return_value=MagicMock(pid=7)
+        ) as launch:
+            result = await server._handle_launch_amiberry(
+                {"model": "A500", "gdb_port": 2345}
+            )
+
+        cmd = launch.call_args.args[0]
+        assert cmd[-4:] == [
+            "-s",
+            "debugging_features=gdbserver",
+            "-s",
+            "gdb_port=2345",
+        ]
+        assert "GDB server: port 2345" in self._text(result)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            "_handle_launch_amiberry",
+            "_handle_launch_with_logging",
+            "_handle_launch_and_wait_for_ipc",
+        ],
+    )
+    async def test_launch_with_a_bad_gdb_port_does_not_launch(self, handler):
+        from amiberry_mcp import server
+
+        with patch.object(server, "launch_and_store") as launch:
+            result = await getattr(server, handler)(
+                {"model": "A500", "gdb_port": 70000}
+            )
+
+        assert "gdb_port must be an integer from 1 to 65535" in self._text(result)
+        launch.assert_not_called()

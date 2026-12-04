@@ -161,6 +161,28 @@ def get_extensions_for_type(image_type: str) -> list[str]:
         return FLOPPY_EXTENSIONS + HARDFILE_EXTENSIONS + LHA_EXTENSIONS + CD_EXTENSIONS
 
 
+GDB_PORT_MIN = 1
+GDB_PORT_MAX = 65535
+
+
+def validate_gdb_port(port: Any, name: str = "gdb_port") -> int:
+    """Return ``port`` if it is an integer from 1 to 65535.
+
+    Raises:
+        ValueError: If the value is not a TCP port number. Booleans are
+            rejected so that ``True`` is not read as port 1.
+    """
+    if (
+        isinstance(port, bool)
+        or not isinstance(port, int)
+        or not GDB_PORT_MIN <= port <= GDB_PORT_MAX
+    ):
+        raise ValueError(
+            f"{name} must be an integer from {GDB_PORT_MIN} to {GDB_PORT_MAX}"
+        )
+    return port
+
+
 def build_launch_command(
     *,
     model: str | None = None,
@@ -171,11 +193,22 @@ def build_launch_command(
     disk_swapper: list[str] | None = None,
     autostart: bool = True,
     with_logging: bool = False,
+    gdb_port: int | None = None,
 ) -> list[str]:
     """Build the Amiberry launch command from components.
 
     Returns the command list. Callers are responsible for validating
     that paths exist before calling this function.
+
+    ``gdb_port`` starts the GDB server on that port (Amiberry 8.4.1 or later).
+    The ``-s`` options come last because Amiberry applies command-line
+    arguments in order and a configuration or model loaded after them would
+    replace the setting. They set ``debugging_features`` to ``gdbserver``, so
+    any other debugging features the configuration lists are dropped for that
+    run.
+
+    Raises:
+        ValueError: If ``gdb_port`` is not a valid TCP port.
     """
     cmd = [EMULATOR_BINARY]
 
@@ -203,6 +236,16 @@ def build_launch_command(
 
     if autostart:
         cmd.append("-G")
+
+    if gdb_port is not None:
+        cmd.extend(
+            [
+                "-s",
+                "debugging_features=gdbserver",
+                "-s",
+                f"gdb_port={validate_gdb_port(gdb_port)}",
+            ]
+        )
 
     return cmd
 
