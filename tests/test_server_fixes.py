@@ -8,7 +8,7 @@ Covers:
 """
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -138,3 +138,129 @@ class TestWarpModeStrings:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestRuntimeTextTools:
+    """runtime_send_text keymap selection and runtime_paste_text."""
+
+    @pytest.fixture(autouse=True)
+    def _no_env_keymap(self, monkeypatch):
+        monkeypatch.delenv("AMIBERRY_KEYMAP", raising=False)
+
+    @staticmethod
+    def _text(result) -> str:
+        return " ".join(r.text for r in result)
+
+    @staticmethod
+    def _keymap_file(tmp_path):
+        from tests.test_amiga_keymap import KeymapBuilder
+
+        builder = KeymapBuilder()
+        builder.key(0x29, 0, 0xF1)
+        path = tmp_path / "es"
+        path.write_bytes(builder.build())
+        return path
+
+    @pytest.mark.asyncio
+    async def test_send_text_defaults_to_us_and_names_skipped_characters(self):
+        from amiberry_mcp.amiga_keymap import US_KEYMAP
+        from amiberry_mcp.ipc_client import TypedText
+        from amiberry_mcp.server import _handle_runtime_send_text
+
+        client = MagicMock()
+        client.send_text = AsyncMock(return_value=TypedText(2, 2, "\u20ac"))
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_send_text({"text": "a\u20acb\u20ac"})
+
+        assert client.send_text.await_args.kwargs["keymap"] is US_KEYMAP
+        text = self._text(result)
+        assert "Typed 2 character(s)" in text
+        assert "Skipped 2 character(s)" in text
+        assert "'\u20ac'" in text
+
+    @pytest.mark.asyncio
+    async def test_send_text_uses_the_keymap_argument(self, tmp_path):
+        from amiberry_mcp.ipc_client import TypedText
+        from amiberry_mcp.server import _handle_runtime_send_text
+
+        client = MagicMock()
+        client.send_text = AsyncMock(return_value=TypedText(1, 0, ""))
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            await _handle_runtime_send_text(
+                {"text": "\u00f1", "keymap": str(self._keymap_file(tmp_path))}
+            )
+
+        keymap = client.send_text.await_args.kwargs["keymap"]
+        assert keymap.strokes_for("\u00f1") == ((0x29, ()),)
+
+    @pytest.mark.asyncio
+    async def test_send_text_uses_the_environment_default(self, tmp_path, monkeypatch):
+        from amiberry_mcp.ipc_client import TypedText
+        from amiberry_mcp.server import _handle_runtime_send_text
+
+        monkeypatch.setenv("AMIBERRY_KEYMAP", str(self._keymap_file(tmp_path)))
+        client = MagicMock()
+        client.send_text = AsyncMock(return_value=TypedText(1, 0, ""))
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            await _handle_runtime_send_text({"text": "\u00f1"})
+
+        assert client.send_text.await_args.kwargs["keymap"].name == "es"
+
+    @pytest.mark.asyncio
+    async def test_bad_keymap_is_an_error_and_nothing_is_typed(self, tmp_path):
+        from amiberry_mcp.server import _handle_runtime_send_text
+
+        client = MagicMock()
+        client.send_text = AsyncMock()
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_send_text(
+                {"text": "a", "keymap": str(tmp_path / "missing")}
+            )
+
+        assert "Keymap error" in self._text(result)
+        client.send_text.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_paste_text_reports_success(self):
+        from amiberry_mcp.server import _handle_runtime_paste_text
+
+        client = MagicMock()
+        client.paste_text = AsyncMock()
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_paste_text(
+                {"text": "dir", "press_return": True}
+            )
+
+        client.paste_text.assert_awaited_once_with("dir", press_return=True)
+        assert "Pasted 3 character(s)" in self._text(result)
+
+    @pytest.mark.asyncio
+    async def test_paste_text_error_reaches_the_caller(self):
+        from amiberry_mcp.ipc_client import CommandError
+        from amiberry_mcp.server import _handle_runtime_paste_text
+
+        client = MagicMock()
+        client.paste_text = AsyncMock(
+            side_effect=CommandError("This Amiberry does not support SET_CLIPBOARD.")
+        )
+
+        with patch("amiberry_mcp.server.get_ipc_client", return_value=client):
+            result = await _handle_runtime_paste_text({"text": "dir"})
+
+        assert "does not support SET_CLIPBOARD" in self._text(result)
+
+    @pytest.mark.asyncio
+    async def test_tools_are_listed_and_dispatched(self):
+        from amiberry_mcp import server
+
+        tools = {tool.name: tool for tool in await server.list_tools()}
+
+        assert "keymap" in tools["runtime_send_text"].inputSchema["properties"]
+        assert "runtime_paste_text" in tools["runtime_send_text"].description
+        assert tools["runtime_paste_text"].inputSchema["required"] == ["text"]
+        assert "runtime_paste_text" in server._TOOL_DISPATCH

@@ -125,7 +125,8 @@ The API server provides these endpoints:
 
 **Input Control**
 - `POST /runtime/key` - Send keyboard input (keycode + state)
-- `POST /runtime/type` - Send a string of text character by character
+- `POST /runtime/type` - Send a string of text character by character (optional `keymap` host path; US by default)
+- `POST /runtime/paste` - Paste text through the guest clipboard (Right Amiga+V)
 - `POST /runtime/mouse` - Send mouse input
 - `POST /runtime/gui/move` - Move or hover using pixels from a screenshot view
 - `POST /runtime/gui/click` - Click or double-click using pixels from a screenshot view
@@ -1189,6 +1190,16 @@ curl -X POST http://localhost:8080/runtime/key \
 curl -X POST http://localhost:8080/runtime/type \
   -H "Content-Type: application/json" \
   -d '{"text": "dir\n", "delay_ms": 50}'
+
+# Type for a guest that uses another keymap (host path to the keymap file)
+curl -X POST http://localhost:8080/runtime/type \
+  -H "Content-Type: application/json" \
+  -d '{"text": "cd Work:\n", "keymap": "/path/to/DEVS/Keymaps/e"}'
+
+# Paste text through the guest clipboard, then press Return
+curl -X POST http://localhost:8080/runtime/paste \
+  -H "Content-Type: application/json" \
+  -d '{"text": "dir", "press_return": true}'
 
 # Quick save/load (slots 0-9)
 curl -X POST http://localhost:8080/runtime/quicksave \

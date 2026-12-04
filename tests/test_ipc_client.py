@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from amiberry_mcp.amiga_keymap import Keymap
 from amiberry_mcp.ipc_client import (
     AmiberryIPCClient,
     CommandError,
@@ -1032,6 +1033,267 @@ class TestWindowsPipeTransport:
                 )
             except OSError:
                 pass
+
+
+class _KeyRecorder:
+    """Stand-in for _send_command that records SEND_KEY events in order."""
+
+    def __init__(self, replies=None):
+        self.events: list[tuple[int, bool]] = []
+        self.commands: list[tuple] = []
+        self.replies = replies or {}
+
+    async def __call__(self, command, *args, **_kwargs):
+        self.commands.append((command, *args))
+        if command == "SEND_KEY":
+            self.events.append((int(args[0]), args[1] == "1"))
+            return True, []
+        reply = self.replies.get(command, (True, []))
+        if isinstance(reply, list):
+            return reply.pop(0)
+        return reply
+
+
+@pytest.fixture
+def no_sleep():
+    with patch("amiberry_mcp.ipc_client.asyncio.sleep", new=AsyncMock()):
+        yield
+
+
+class TestSendText:
+    """send_text presses each character's keystrokes and reports skipped ones."""
+
+    @pytest.fixture
+    def client(self, no_sleep):
+        client = AmiberryIPCClient(prefer_dbus=False, instance=0)
+        client._send_command = _KeyRecorder()
+        return client
+
+    @pytest.mark.asyncio
+    async def test_us_keymap_shift_wraps_the_key(self, client):
+        result = await client.send_text("aB")
+
+        assert client._send_command.events == [
+            (0x20, True),
+            (0x20, False),
+            (0x60, True),
+            (0x35, True),
+            (0x35, False),
+            (0x60, False),
+        ]
+        assert result.typed == 2
+        assert result.skipped_count == 0
+        assert result.skipped_chars == ""
+
+    @pytest.mark.asyncio
+    async def test_newline_is_return(self, client):
+        await client.send_text("\n")
+
+        assert client._send_command.events == [(0x44, True), (0x44, False)]
+
+    @pytest.mark.asyncio
+    async def test_unsupported_characters_are_reported_once_each_in_order(self, client):
+        result = await client.send_text("a\u20acb\u00e9\u20ac")
+
+        assert result.typed == 2
+        assert result.skipped_count == 3
+        assert result.skipped_chars == "\u20ac\u00e9"
+        assert result.describe_skipped() == "'\u20ac', '\u00e9'"
+
+    @pytest.mark.asyncio
+    async def test_control_characters_are_named_by_code_point(self, client):
+        result = await client.send_text("\x07")
+
+        assert result.describe_skipped() == "U+0007"
+
+    @pytest.mark.asyncio
+    async def test_keymap_strokes_release_qualifiers_in_reverse(self, client):
+        keymap = Keymap(
+            "test",
+            {
+                "\u00e9": ((0x2A, ()), (0x12, ())),
+                "@": ((0x02, (0x60, 0x64)),),
+            },
+        )
+
+        result = await client.send_text("\u00e9@", keymap=keymap)
+
+        assert client._send_command.events == [
+            (0x2A, True),
+            (0x2A, False),
+            (0x12, True),
+            (0x12, False),
+            (0x60, True),
+            (0x64, True),
+            (0x02, True),
+            (0x02, False),
+            (0x64, False),
+            (0x60, False),
+        ]
+        assert result.typed == 2
+
+    @pytest.mark.asyncio
+    async def test_keymap_without_a_character_skips_it_even_if_us_has_it(self, client):
+        keymap = Keymap("tiny", {"a": ((0x20, ()),)})
+
+        result = await client.send_text("ab", keymap=keymap)
+
+        assert result.typed == 1
+        assert result.skipped_chars == "b"
+        assert client._send_command.events == [(0x20, True), (0x20, False)]
+
+
+class TestPasteText:
+    """SET_CLIPBOARD, wait for the guest clipboard, then Right Amiga+V."""
+
+    @pytest.fixture
+    def make_client(self, no_sleep):
+        def _make(replies=None):
+            client = AmiberryIPCClient(prefer_dbus=False, instance=0)
+            recorder = _KeyRecorder(replies)
+            client._send_socket_command = recorder
+            client._send_command = recorder
+            return client, recorder
+
+        return _make
+
+    @pytest.mark.asyncio
+    async def test_paste_sets_clipboard_then_presses_right_amiga_v(self, make_client):
+        client, rec = make_client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+
+        await client.paste_text("h\u00e9llo")
+
+        assert rec.commands[0] == ("SET_CLIPBOARD", "aMOpbGxv")
+        assert rec.commands[1] == ("GET_CLIPBOARD_STATE",)
+        assert rec.events == [
+            (0x67, True),
+            (0x34, True),
+            (0x34, False),
+            (0x67, False),
+        ]
+        # The keys are only sent once the clipboard state has been read.
+        assert [c[0] for c in rec.commands[:2]] == [
+            "SET_CLIPBOARD",
+            "GET_CLIPBOARD_STATE",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_waits_while_pending(self, make_client):
+        states = [
+            (True, ["ready=1", "pending=1"]),
+            (True, ["ready=1", "pending=1"]),
+            (True, ["ready=1", "pending=0"]),
+        ]
+        client, rec = make_client({"GET_CLIPBOARD_STATE": states})
+
+        await client.paste_text("x")
+
+        names = [c[0] for c in rec.commands]
+        assert names.count("GET_CLIPBOARD_STATE") == 3
+        assert names.index("SEND_KEY") > max(
+            i for i, n in enumerate(names) if n == "GET_CLIPBOARD_STATE"
+        )
+
+    @pytest.mark.asyncio
+    async def test_never_pasting_when_clipboard_stays_pending(self, make_client):
+        client, rec = make_client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=1"])}
+        )
+
+        with pytest.raises(CommandError, match="did not reach the guest clipboard"):
+            await client.paste_text("x", timeout=0.0)
+
+        assert rec.events == []
+
+    @pytest.mark.asyncio
+    async def test_press_return_follows_the_paste(self, make_client):
+        client, rec = make_client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+
+        await client.paste_text("dir", press_return=True)
+
+        assert rec.events[-2:] == [(0x44, True), (0x44, False)]
+        assert (0x67, False) in rec.events[:-2]
+
+    @pytest.mark.asyncio
+    async def test_unknown_command_says_newer_amiberry_is_needed(self, make_client):
+        client, rec = make_client(
+            {"SET_CLIPBOARD": (False, ["Unknown command: SET_CLIPBOARD"])}
+        )
+
+        with pytest.raises(CommandError, match="newer Amiberry"):
+            await client.paste_text("x")
+
+        assert rec.events == []
+
+    @pytest.mark.asyncio
+    async def test_unknown_state_command_says_newer_amiberry_is_needed(
+        self, make_client
+    ):
+        client, _ = make_client(
+            {"GET_CLIPBOARD_STATE": (False, ["Unknown command: GET_CLIPBOARD_STATE"])}
+        )
+
+        with pytest.raises(CommandError, match="newer Amiberry"):
+            await client.paste_text("x")
+
+    @pytest.mark.asyncio
+    async def test_not_ready_reason_is_passed_through_with_requirements(
+        self, make_client
+    ):
+        client, rec = make_client(
+            {"SET_CLIPBOARD": (False, ["guest clipboard not ready"])}
+        )
+
+        with pytest.raises(CommandError) as info:
+            await client.paste_text("x")
+
+        message = str(info.value)
+        assert "guest clipboard not ready" in message
+        assert "clipboard sharing" in message
+        assert "uae boot ROM" in message
+        assert rec.events == []
+
+    @pytest.mark.asyncio
+    async def test_other_refusals_pass_through_without_the_sharing_hint(
+        self, make_client
+    ):
+        client, _ = make_client({"SET_CLIPBOARD": (False, ["text too large"])})
+
+        with pytest.raises(CommandError) as info:
+            await client.paste_text("x")
+
+        assert str(info.value) == "SET_CLIPBOARD failed: text too large."
+
+    @pytest.mark.asyncio
+    async def test_state_reporting_not_ready_stops_before_keys(self, make_client):
+        client, rec = make_client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=0", "pending=0"])}
+        )
+
+        with pytest.raises(CommandError, match="not ready"):
+            await client.paste_text("x")
+
+        assert rec.events == []
+
+    @pytest.mark.asyncio
+    async def test_empty_text_is_rejected_before_any_command(self, make_client):
+        client, rec = make_client()
+
+        with pytest.raises(ValueError, match="empty"):
+            await client.paste_text("")
+
+        assert rec.commands == []
+
+    @pytest.mark.asyncio
+    async def test_malformed_state_reply_is_an_error(self, make_client):
+        client, _ = make_client({"GET_CLIPBOARD_STATE": (True, ["ready=yes"])})
+
+        with pytest.raises(CommandError, match="Unexpected GET_CLIPBOARD_STATE"):
+            await client.paste_text("x")
 
 
 if __name__ == "__main__":

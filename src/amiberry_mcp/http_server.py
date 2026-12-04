@@ -29,6 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .amiga_keymap import KeymapError, resolve_keymap
 from .common import (
     _is_path_within,
     build_launch_command,
@@ -393,6 +394,12 @@ class RuntimeSendKeyRequest(BaseModel):
 class RuntimeSendTextRequest(BaseModel):
     text: str
     delay_ms: int = 50
+    keymap: str | None = None
+
+
+class RuntimePasteTextRequest(BaseModel):
+    text: str
+    press_return: bool = False
 
 
 # Round 2 request models
@@ -2064,7 +2071,10 @@ async def runtime_send_key(request: RuntimeSendKeyRequest):
 async def runtime_send_text(request: RuntimeSendTextRequest):
     """
     Send a string of text into the emulation character by character.
-    Handles uppercase (via Shift) and common symbols.
+    The text is typed through raw keys that the guest's active keymap
+    translates. It is typed for the US keymap unless `keymap` (a host path to
+    an AmigaOS keymap file) or the AMIBERRY_KEYMAP environment variable names
+    the keymap the guest uses. Use /runtime/paste for text a keymap cannot type.
     Requires Amiberry to be running with IPC enabled.
     """
     if not request.text:
@@ -2075,13 +2085,49 @@ async def runtime_send_text(request: RuntimeSendTextRequest):
         )
 
     delay = request.delay_ms / 1000.0
+    try:
+        keymap = await asyncio.to_thread(resolve_keymap, request.keymap)
+    except KeymapError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     async with _ipc_context() as client:
-        typed, skipped = await client.send_text(request.text, delay=delay)
+        result = await client.send_text(request.text, delay=delay, keymap=keymap)
         return _ipc_success_or_raise(
-            typed > 0,
-            f"Typed {typed} character(s)",
+            result.typed > 0,
+            f"Typed {result.typed} character(s)",
             "Failed to type text (no characters typed)",
-            data={"typed": typed, "skipped": skipped},
+            data={
+                "typed": result.typed,
+                "skipped": result.skipped_count,
+                "skipped_characters": result.skipped_chars,
+                "keymap": keymap.name,
+            },
+        )
+
+
+@app.post("/runtime/paste")
+async def runtime_paste_text(request: RuntimePasteTextRequest):
+    """
+    Paste text into the guest: set the guest clipboard, then press Right Amiga+V.
+    Needs an Amiberry with SET_CLIPBOARD, clipboard sharing enabled and the uae
+    boot ROM loaded; the focused guest application must support pasting.
+    Requires Amiberry to be running with IPC enabled.
+    """
+    if not request.text:
+        raise HTTPException(status_code=400, detail="Text must not be empty")
+
+    async with _ipc_context() as client:
+        try:
+            await client.paste_text(request.text, press_return=request.press_return)
+        except CommandError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return StatusResponse(
+            success=True,
+            message=f"Pasted {len(request.text)} character(s)",
+            data={
+                "length": len(request.text),
+                "press_return": request.press_return,
+            },
         )
 
 

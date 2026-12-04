@@ -926,5 +926,86 @@ class TestHTTPLifecycleCoordination:
         assert events == [("enter", 3), ("failed", 3)]
 
 
+class TestRuntimeTextEndpoints:
+    """/runtime/type keymap selection and /runtime/paste."""
+
+    @pytest.fixture(autouse=True)
+    def _no_env_keymap(self, monkeypatch):
+        monkeypatch.delenv("AMIBERRY_KEYMAP", raising=False)
+
+    @pytest.mark.asyncio
+    async def test_type_reports_skipped_characters_and_keymap(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import TypedText
+
+        client = SimpleNamespace(
+            send_text=AsyncMock(return_value=TypedText(1, 1, "\u20ac"))
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post("/runtime/type", json={"text": "a\u20ac"})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == {
+            "typed": 1,
+            "skipped": 1,
+            "skipped_characters": "\u20ac",
+            "keymap": "US",
+        }
+
+    @pytest.mark.asyncio
+    async def test_type_with_bad_keymap_is_400_and_types_nothing(
+        self, api_client, tmp_path
+    ):
+        from amiberry_mcp import http_server
+
+        client = SimpleNamespace(send_text=AsyncMock())
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post(
+                "/runtime/type",
+                json={"text": "a", "keymap": str(tmp_path / "missing")},
+            )
+
+        assert response.status_code == 400
+        assert "Cannot read keymap" in response.json()["detail"]
+        client.send_text.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_paste_success(self, api_client):
+        from amiberry_mcp import http_server
+
+        client = SimpleNamespace(paste_text=AsyncMock())
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post(
+                "/runtime/paste", json={"text": "dir", "press_return": True}
+            )
+
+        assert response.status_code == 200, response.text
+        client.paste_text.assert_awaited_once_with("dir", press_return=True)
+
+    @pytest.mark.asyncio
+    async def test_paste_command_error_is_400_with_the_reason(self, api_client):
+        from amiberry_mcp import http_server
+        from amiberry_mcp.ipc_client import CommandError
+
+        client = SimpleNamespace(
+            paste_text=AsyncMock(
+                side_effect=CommandError(
+                    "This Amiberry does not support SET_CLIPBOARD."
+                )
+            )
+        )
+        with patch.object(http_server, "get_ipc_client", return_value=client):
+            response = await api_client.post("/runtime/paste", json={"text": "dir"})
+
+        assert response.status_code == 400
+        assert "SET_CLIPBOARD" in response.json()["detail"]
+
+    @pytest.mark.asyncio
+    async def test_paste_rejects_empty_text(self, api_client):
+        response = await api_client.post("/runtime/paste", json={"text": ""})
+
+        assert response.status_code == 400
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
