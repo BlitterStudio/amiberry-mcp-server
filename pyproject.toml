@@ -18,11 +18,13 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Emulators",
 ]
 
@@ -53,7 +55,8 @@ all = [
 ]
 
 [project.scripts]
-amiberry-mcp = "amiberry_mcp.server:main"
+amiberry-mcp-server = "amiberry_mcp.server:run"
+amiberry-mcp = "amiberry_mcp.server:run"
 amiberry-http = "amiberry_mcp.http_server:main"
 
 [project.urls]

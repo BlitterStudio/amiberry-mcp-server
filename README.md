@@ -68,12 +68,47 @@ through `\\.\pipe\amiberry_9`). Elsewhere it is the Unix socket
 
 ## Installation
 
-### Installer (macOS, Linux, FreeBSD)
+### Recommended: uvx
+
+[uv](https://docs.astral.sh/uv/) runs the server from PyPI without a checkout
+or a virtual environment of your own:
+
+```bash
+uvx amiberry-mcp-server
+```
+
+This starts the MCP server on stdio, which only makes sense from an MCP
+client, so you normally just put the command in the client's configuration
+(see [Client configuration](#client-configuration)). For the HTTP API, which
+needs the `http` extra:
+
+```bash
+uvx --from "amiberry-mcp-server[http]" amiberry-http
+```
+
+### pipx or pip
+
+```bash
+pipx install amiberry-mcp-server          # or "amiberry-mcp-server[http]"
+```
+
+Or into a virtual environment:
+
+```bash
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install amiberry-mcp-server # or "amiberry-mcp-server[http]"
+```
+
+Either way you get three commands: `amiberry-mcp-server` and its older alias
+`amiberry-mcp` start the MCP server, and `amiberry-http` starts the HTTP API.
+
+### From a clone (development, and the installer)
 
 ```bash
 git clone https://github.com/BlitterStudio/amiberry-mcp-server.git
 cd amiberry-mcp-server
-./scripts/install.sh
+./scripts/install.sh            # macOS, Linux, FreeBSD
 ```
 
 The installer:
@@ -84,11 +119,6 @@ The installer:
 4. Adds the same entry for Claude Code, Codex, and Gemini (Antigravity) when it
    finds them installed
 
-Other clients need the entry added by hand. See
-[Other MCP clients](#other-mcp-clients).
-
-### Manual installation
-
 The installer is a shell script and does not run on Windows. Install manually
 there, or on any platform where you prefer to:
 
@@ -98,27 +128,46 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -e .                # or ".[http]" to include the HTTP API
 ```
 
-Then add the server to your client as described below.
+The installer's entries and the venv-python form in the client examples below
+point at the clone. Other clients need the entry added by hand. See
+[Other MCP clients](#other-mcp-clients).
 
 ### Updating
 
-Releases are tagged (`v1.1.0` and later) and listed on the
+Releases are tagged (`v1.1.0` and later), published to PyPI, and listed on the
 [releases page](https://github.com/BlitterStudio/amiberry-mcp-server/releases).
-To update a clone, fetch and check out the release you want (or pull `main`),
-then reinstall into the same virtual environment so new dependency
-constraints apply:
 
-```bash
-git fetch --tags
-git checkout v1.1.0                 # or: git checkout main && git pull
-pip install -e .                    # or ".[http]", matching the first install
-```
+- **uvx**: `uvx amiberry-mcp-server` may reuse a copy of an older release that
+  uv has cached. `uvx amiberry-mcp-server@latest` runs the newest release;
+  use that form in the client's `args` to follow new releases.
+- **uv tool install**, **pipx**, **pip**: `uv tool upgrade amiberry-mcp-server`,
+  `pipx upgrade amiberry-mcp-server`, or
+  `pip install --upgrade amiberry-mcp-server`.
+- **Clone**: fetch and check out the release you want (or pull `main`), then
+  reinstall into the same virtual environment so new dependency constraints
+  apply:
+
+  ```bash
+  git fetch --tags
+  git checkout v1.1.0                 # or: git checkout main && git pull
+  pip install -e .                    # or ".[http]", matching the first install
+  ```
 
 Restart the MCP client afterwards so it starts the new server.
 
 ## Client configuration
 
-Every stdio MCP client needs the same command and arguments:
+Every stdio MCP client needs a command, arguments, and the stdio transport.
+With uv:
+
+| Field     | Value                                                    |
+|-----------|----------------------------------------------------------|
+| Command   | `uvx`                                                    |
+| Args      | `["amiberry-mcp-server"]`                                |
+| Transport | stdio                                                    |
+
+If you installed with pipx or pip, use the full path of the
+`amiberry-mcp-server` command as `command` and no args. For a clone:
 
 | Field     | Value                                                    |
 |-----------|----------------------------------------------------------|
@@ -126,6 +175,10 @@ Every stdio MCP client needs the same command and arguments:
 |           | Windows: `C:\path\to\amiberry-mcp-server\venv\Scripts\python.exe` |
 | Args      | `["-m", "amiberry_mcp.server"]`                          |
 | Transport | stdio                                                    |
+
+GUI clients often start with a shorter `PATH` than your shell. If a client
+cannot find `uvx`, give the full path in `command` (`which uvx`, or
+`where uvx` on Windows).
 
 ### Claude Desktop
 
@@ -138,6 +191,19 @@ Edit the config file for your platform:
 | Windows  | `%APPDATA%\Claude\claude_desktop_config.json` |
 
 Add the server under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "amiberry": {
+      "command": "uvx",
+      "args": ["amiberry-mcp-server"]
+    }
+  }
+}
+```
+
+For a clone, point at its virtual environment instead:
 
 ```json
 {
@@ -160,12 +226,12 @@ Add an entry with the same command and arguments:
 
 | Client | Where |
 |--------|-------|
-| Claude Code | `~/.claude.json` (set by the installer) |
-| Codex | `~/.codex/config.toml`, as a `[mcp_servers.amiberry]` table (set by the installer) |
+| Claude Code | `claude mcp add amiberry -- uvx amiberry-mcp-server`, or `~/.claude.json` (set by the installer) |
+| Codex | `~/.codex/config.toml`, as a `[mcp_servers.amiberry]` table with `command = "uvx"` and `args = ["amiberry-mcp-server"]` (set by the installer) |
 | Gemini / Antigravity | `~/.gemini/antigravity/mcp_config.json` (set by the installer) |
 | Cursor | `~/.cursor/mcp.json`, or `.cursor/mcp.json` inside a project |
 | Cline, Continue, Windsurf | the client's MCP settings |
-| Any other MCP client | run `python -m amiberry_mcp.server` over stdio |
+| Any other MCP client | run `uvx amiberry-mcp-server` (or `python -m amiberry_mcp.server`) over stdio |
 
 ### Checking the setup
 
@@ -740,15 +806,27 @@ The HTTP server (FastAPI) exposes the same functions as REST endpoints for
 scripts, home automation, and voice assistants such as Siri Shortcuts.
 
 ```bash
+uvx --from "amiberry-mcp-server[http]" amiberry-http
+```
+
+With the package installed (`pipx install "amiberry-mcp-server[http]"` or
+`pip install "amiberry-mcp-server[http]"`), run `amiberry-http`. From a clone,
+the scripts install the dependencies and start the server (on macOS and Linux
+they can also set it up to start at login, see below):
+
+```bash
 ./scripts/install_http_api.sh   # install the HTTP dependencies
 ./scripts/start_http_api.sh     # start the server
 ```
 
-The API listens on `http://localhost:8080`; interactive docs are at
-`http://localhost:8080/docs`. [docs/HTTP_API_GUIDE.md](docs/HTTP_API_GUIDE.md)
+The API listens on `http://localhost:8080` by default; set
+`AMIBERRY_HTTP_HOST` and `AMIBERRY_HTTP_PORT` to change it. Interactive docs
+are at `http://localhost:8080/docs`.
+[docs/HTTP_API_GUIDE.md](https://github.com/BlitterStudio/amiberry-mcp-server/blob/main/docs/HTTP_API_GUIDE.md)
 has request formats, curl examples for every endpoint, and voice assistant
-setup. [docs/QUICKSTART_HTTP_API.md](docs/QUICKSTART_HTTP_API.md) is a short
-reference.
+setup.
+[docs/QUICKSTART_HTTP_API.md](https://github.com/BlitterStudio/amiberry-mcp-server/blob/main/docs/QUICKSTART_HTTP_API.md)
+is a short reference.
 
 A few examples:
 
@@ -987,10 +1065,15 @@ systemctl --user enable --now amiberry-http-api.service
 
 ### The tools do not appear in the client
 - Quit and reopen the client. Most clients load MCP servers only at startup.
-- Check that the `command` path points at this project's `venv/bin/python`
-  (`venv\Scripts\python.exe` on Windows) and that the file exists.
-- Run `python -m amiberry_mcp.server` from the virtual environment. It should
-  wait silently for input on stdin; if it prints an error, fix that first.
+- If the entry uses `uvx`, check that the client can find it: GUI clients often
+  have a shorter `PATH` than your shell, so put the full path of `uvx` (from
+  `which uvx`, or `where uvx` on Windows) in `command`.
+- If the entry points at a clone, check that the `command` path is this
+  project's `venv/bin/python` (`venv\Scripts\python.exe` on Windows) and that
+  the file exists.
+- Run `uvx amiberry-mcp-server`, `amiberry-mcp-server`, or
+  `python -m amiberry_mcp.server` from the virtual environment. It should wait
+  silently for input on stdin; if it prints an error, fix that first.
 - Read the client's MCP log:
   - Claude Desktop (macOS): `~/Library/Logs/Claude/mcp*.log`
   - Claude Code: `claude mcp list`, then check the server's stderr
@@ -1057,6 +1140,21 @@ ruff check src/ tests/          # lint
 ruff format src/ tests/         # format
 ```
 
+GitHub Actions runs the lint, format check and tests on Linux, macOS and
+Windows for every pull request, and builds the package and starts it from the
+built wheel.
+
+### Releasing
+
+1. Set the new version in `pyproject.toml` and in `src/amiberry_mcp/__init__.py`.
+2. Add the release text as `.github/release-notes/vX.Y.Z.md`.
+3. Merge to `main`, then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+The release workflow checks that the tag matches the version in
+`pyproject.toml`, builds the sdist and wheel, tests the installed wheel,
+publishes it to PyPI through trusted publishing (the `pypi` environment), and
+creates the GitHub release with the notes file and the built files attached.
+
 Project layout:
 
 ```
@@ -1074,7 +1172,8 @@ amiberry-mcp-server/
 │   ├── uae_config.py      # .uae parser and generator
 │   ├── savestate.py       # .uss metadata parser
 │   └── rom_manager.py     # ROM identification
-├── scripts/               # install, uninstall, and HTTP API scripts
+├── scripts/               # install, uninstall, HTTP API and release smoke-test scripts
+├── .github/               # CI and release workflows, release notes
 ├── tests/                 # pytest suite, one file per module
 ├── docs/                  # HTTP API guide and quick reference
 └── AGENTS.md              # architecture and code conventions
@@ -1082,19 +1181,27 @@ amiberry-mcp-server/
 
 ## Uninstall
 
+Installed from PyPI: run `pip uninstall amiberry-mcp-server` or
+`pipx uninstall amiberry-mcp-server`. `uvx` keeps no installation, only a
+cache; `uv cache clean amiberry-mcp-server` removes it. Then remove the
+`amiberry` entry from your client's configuration.
+
+From a clone:
+
 ```bash
 ./scripts/uninstall.sh
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome. [AGENTS.md](AGENTS.md) describes the
-architecture and code conventions: ruff settings, type annotations, error
-handling, and test layout.
+Issues and pull requests are welcome.
+[AGENTS.md](https://github.com/BlitterStudio/amiberry-mcp-server/blob/main/AGENTS.md)
+describes the architecture and code conventions: ruff settings, type
+annotations, error handling, and test layout.
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](https://github.com/BlitterStudio/amiberry-mcp-server/blob/main/LICENSE).
 
 ## Links
 
