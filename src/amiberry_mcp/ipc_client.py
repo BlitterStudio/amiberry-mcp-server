@@ -1689,17 +1689,25 @@ class AmiberryIPCClient:
         """Press each stroke: qualifiers down, key down and up, qualifiers up.
 
         Keys still down when this is cancelled or a command fails are released,
-        so the guest is never left with a held key.
+        so the guest is never left with a held key. A key counts as released
+        only once Amiberry has confirmed it.
+
+        Raises:
+            CommandError: If Amiberry refuses a key press or release.
         """
         held: list[int] = []
         try:
             for raw, qualifiers in strokes:
                 for key in (*qualifiers, raw):
                     held.append(key)
-                    await self.send_key(key, True)
+                    if not await self.send_key(key, True):
+                        raise CommandError(f"SEND_KEY failed to press key 0x{key:02X}")
                     await asyncio.sleep(delay)
                 for key in (raw, *reversed(qualifiers)):
-                    await self.send_key(key, False)
+                    if not await self.send_key(key, False):
+                        raise CommandError(
+                            f"SEND_KEY failed to release key 0x{key:02X}"
+                        )
                     held.remove(key)
                     await asyncio.sleep(delay)
         finally:

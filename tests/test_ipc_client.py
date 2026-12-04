@@ -1406,6 +1406,47 @@ class TestInputSequences:
 
         assert rec.events[-2:] == [(0x20, False), (0x60, False)]
 
+    @staticmethod
+    def _refusing(rec, refused):
+        """A _send_command that answers False once for the SEND_KEY ``refused``."""
+        pending = [refused]
+
+        async def send(command, *args, **kwargs):
+            reply = await rec(command, *args, **kwargs)
+            if command == "SEND_KEY" and rec.events[-1] in pending:
+                pending.remove(rec.events[-1])
+                return False, ["error"]
+            return reply
+
+        return send
+
+    @pytest.mark.asyncio
+    async def test_refused_v_press_fails_the_paste_without_pressing_return(self):
+        client, rec = self._client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+        client._send_command = self._refusing(rec, (0x34, True))
+
+        with patch("amiberry_mcp.ipc_client.asyncio.sleep", new=AsyncMock()):
+            with pytest.raises(CommandError, match="press key 0x34"):
+                await client.paste_text("x", press_return=True)
+
+        assert (0x44, True) not in rec.events
+        assert self._held(rec.events) == set()
+
+    @pytest.mark.asyncio
+    async def test_refused_release_is_retried_during_cleanup(self):
+        client, rec = self._client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+        client._send_command = self._refusing(rec, (0x34, False))
+
+        with patch("amiberry_mcp.ipc_client.asyncio.sleep", new=AsyncMock()):
+            with pytest.raises(CommandError, match="release key 0x34"):
+                await client.paste_text("x")
+
+        assert rec.events[-3:] == [(0x34, False), (0x34, False), (0x67, False)]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
