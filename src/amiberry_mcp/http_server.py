@@ -29,6 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import __version__
 from .amiga_keymap import KeymapError, resolve_keymap
 from .common import (
     _is_path_within,
@@ -142,7 +143,7 @@ async def _ipc_context(
 app = FastAPI(
     title="Amiberry HTTP API",
     description="REST API for controlling Amiberry emulator via HTTP - works with Siri Shortcuts, Google Assistant, Home Assistant, and more",
-    version="1.0.0",
+    version=__version__,
 )
 
 # Enable CORS for local clients (Siri Shortcuts, Home Assistant, etc.)
@@ -707,7 +708,7 @@ async def root():
     """API root endpoint."""
     return {
         "name": "Amiberry HTTP API",
-        "version": "1.0.0",
+        "version": __version__,
         "platform": platform.system(),
         "status": "running",
     }

@@ -29,6 +29,7 @@ except ImportError:
     _ImageContent = None
     _HAS_IMAGE_CONTENT = False
 
+from . import __version__
 from .amiga_keymap import KeymapError, resolve_keymap
 from .common import (
     _is_path_within,
@@ -111,7 +112,7 @@ from .uae_config import (
 _state = get_state()
 _gui_automation = GuiAutomationService(_state)
 
-app = Server("amiberry-emulator")
+app = Server("amiberry-emulator", version=__version__)
 
 
 def _text_result(msg: str) -> list[TextContent]:

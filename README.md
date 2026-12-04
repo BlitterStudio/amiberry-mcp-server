@@ -100,6 +100,22 @@ pip install -e .                # or ".[http]" to include the HTTP API
 
 Then add the server to your client as described below.
 
+### Updating
+
+Releases are tagged (`v1.1.0` and later) and listed on the
+[releases page](https://github.com/BlitterStudio/amiberry-mcp-server/releases).
+To update a clone, fetch and check out the release you want (or pull `main`),
+then reinstall into the same virtual environment so new dependency
+constraints apply:
+
+```bash
+git fetch --tags
+git checkout v1.1.0                 # or: git checkout main && git pull
+pip install -e .                    # or ".[http]", matching the first install
+```
+
+Restart the MCP client afterwards so it starts the new server.
+
 ## Client configuration
 
 Every stdio MCP client needs the same command and arguments:
