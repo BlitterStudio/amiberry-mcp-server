@@ -8,9 +8,9 @@ Python 3.10+ project using `hatchling` build system with `ruff` for linting/form
 **Source layout**: `src/amiberry_mcp/` (package), `tests/` (flat test dir), `scripts/` (shell installers).
 
 Key modules:
-- `server.py` — MCP server with 151 tools, data-driven handler dispatch (~5200 lines)
-- `http_server.py` — FastAPI REST API with endpoint factories (~4000 lines)
-- `ipc_client.py` — Unix socket / Windows named pipe / D-Bus IPC client with persistent connections (~3000 lines). `monitor()`, `set_clipboard()`, `get_clipboard_state()` and `paste_text()` are socket/pipe-only.
+- `server.py` — MCP server with 154 tools, data-driven handler dispatch (~5500 lines)
+- `http_server.py` — FastAPI REST API with endpoint factories (~4100 lines)
+- `ipc_client.py` — Unix socket / Windows named pipe / D-Bus IPC client with persistent connections (~3200 lines). `monitor()`, `set_clipboard()`, `get_clipboard_state()`, `paste_text()` and the `gdb_server_*()` calls (`GDB_SERVER_STATUS`/`ENABLE`/`DISABLE`, plus `wait_for_gdb_listener()`) are socket/pipe-only; D-Bus has no such methods.
 - `amiga_keymap.py` — AmigaOS keymap file parser; inverts a `struct KeyMap` into character-to-keystroke tables for `send_text`, plus the built-in US table (~550 lines)
 - `gui_automation.py` — Screenshot-driven GUI action service: owns the action contract,
   screenshot-pixel translation, and the readiness/input/cleanup transaction (~1600 lines)
