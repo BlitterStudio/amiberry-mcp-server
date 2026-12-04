@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from .amiga_keymap import RAW_RETURN, US_KEYMAP, Keymap
+from .amiga_keymap import RAW_RETURN, US_KEYMAP, Keymap, Stroke
 from .monitor import apply_debug_status, parse_json_reply, validate_monitor_text
 
 _MAX_RESPONSE_SIZE = 1024 * 1024
@@ -938,6 +938,10 @@ class AmiberryIPCClient:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._connection_lock = asyncio.Lock()
+        # Held across a whole typing or paste sequence, so two callers on one
+        # instance cannot interleave keystrokes or replace each other's
+        # clipboard text before it is pasted.
+        self._input_lock = asyncio.Lock()
 
     async def __aenter__(self) -> "AmiberryIPCClient":
         return self
@@ -1669,30 +1673,41 @@ class AmiberryIPCClient:
         skipped_count = 0
         skipped: dict[str, None] = {}
 
-        for char in text:
-            strokes = table.strokes_for(char)
-            if strokes is None:
-                skipped_count += 1
-                skipped[char] = None
-                continue
-
-            for raw, qualifiers in strokes:
-                for qualifier in qualifiers:
-                    await self.send_key(qualifier, True)
-                    await asyncio.sleep(delay)
-
-                await self.send_key(raw, True)
-                await asyncio.sleep(delay)
-                await self.send_key(raw, False)
-                await asyncio.sleep(delay)
-
-                for qualifier in reversed(qualifiers):
-                    await self.send_key(qualifier, False)
-                    await asyncio.sleep(delay)
-
-            typed += 1
+        async with self._input_lock:
+            for char in text:
+                strokes = table.strokes_for(char)
+                if strokes is None:
+                    skipped_count += 1
+                    skipped[char] = None
+                    continue
+                await self._press_strokes(strokes, delay)
+                typed += 1
 
         return TypedText(typed, skipped_count, "".join(skipped))
+
+    async def _press_strokes(self, strokes: tuple[Stroke, ...], delay: float) -> None:
+        """Press each stroke: qualifiers down, key down and up, qualifiers up.
+
+        Keys still down when this is cancelled or a command fails are released,
+        so the guest is never left with a held key.
+        """
+        held: list[int] = []
+        try:
+            for raw, qualifiers in strokes:
+                for key in (*qualifiers, raw):
+                    held.append(key)
+                    await self.send_key(key, True)
+                    await asyncio.sleep(delay)
+                for key in (raw, *reversed(qualifiers)):
+                    await self.send_key(key, False)
+                    held.remove(key)
+                    await asyncio.sleep(delay)
+        finally:
+            for key in reversed(held):
+                try:
+                    await self.send_key(key, False)
+                except (IPCError, OSError):
+                    pass  # The original failure is the one to report.
 
     async def set_clipboard(self, text: str) -> None:
         """Hand text to the guest clipboard (SET_CLIPBOARD, UTF-8 over base64).
@@ -1752,41 +1767,32 @@ class AmiberryIPCClient:
             ValueError: If the text is empty.
             CommandError: If the clipboard is unavailable or never takes the text.
         """
-        await self.set_clipboard(text)
+        async with self._input_lock:
+            await self.set_clipboard(text)
 
-        deadline = time.monotonic() + timeout
-        while True:
-            state = await self.get_clipboard_state()
-            if not state.ready:
-                raise CommandError(
-                    "The guest clipboard is not ready. Pasting needs clipboard "
-                    "sharing enabled and the uae boot ROM loaded in the guest."
-                )
-            if not state.pending:
-                break
-            if time.monotonic() >= deadline:
-                raise CommandError(
-                    f"The text did not reach the guest clipboard within {timeout:g} "
-                    "seconds. Is the guest running and not paused?"
-                )
-            await asyncio.sleep(_CLIPBOARD_POLL_INTERVAL)
+            deadline = time.monotonic() + timeout
+            while True:
+                state = await self.get_clipboard_state()
+                if not state.ready:
+                    raise CommandError(
+                        "The guest clipboard is not ready. Pasting needs clipboard "
+                        "sharing enabled and the uae boot ROM loaded in the guest."
+                    )
+                if not state.pending:
+                    break
+                if time.monotonic() >= deadline:
+                    raise CommandError(
+                        f"The text did not reach the guest clipboard within "
+                        f"{timeout:g} seconds. Is the guest running and not paused?"
+                    )
+                await asyncio.sleep(_CLIPBOARD_POLL_INTERVAL)
 
-        await self.send_key(_RAW_RIGHT_AMIGA, True)
-        try:
-            await asyncio.sleep(delay)
-            await self.send_key(_RAW_V, True)
-            await asyncio.sleep(delay)
-            await self.send_key(_RAW_V, False)
-            await asyncio.sleep(delay)
-        finally:
-            await self.send_key(_RAW_RIGHT_AMIGA, False)
+            await self._press_strokes(((_RAW_V, (_RAW_RIGHT_AMIGA,)),), delay)
 
-        if press_return:
-            # Give the application time to take the pasted text first.
-            await asyncio.sleep(max(delay, 0.2))
-            await self.send_key(RAW_RETURN, True)
-            await asyncio.sleep(delay)
-            await self.send_key(RAW_RETURN, False)
+            if press_return:
+                # Give the application time to take the pasted text first.
+                await asyncio.sleep(max(delay, 0.2))
+                await self._press_strokes(((RAW_RETURN, ()),), delay)
 
     async def read_memory(self, address: int, width: int = 1) -> int | None:
         """

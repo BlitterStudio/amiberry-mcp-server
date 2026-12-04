@@ -1296,5 +1296,116 @@ class TestPasteText:
             await client.paste_text("x")
 
 
+class TestInputSequences:
+    """Typing and pasting hold the input for their whole sequence and never
+    leave a key down."""
+
+    @staticmethod
+    def _client(replies=None):
+        client = AmiberryIPCClient(prefer_dbus=False, instance=0)
+        recorder = _KeyRecorder(replies)
+        client._send_socket_command = recorder
+        client._send_command = recorder
+        return client, recorder
+
+    @staticmethod
+    def _cancel_after(recorder, event):
+        """A sleep that cancels the caller once ``event`` has been sent."""
+
+        async def sleep(_delay):
+            if recorder.events and recorder.events[-1] == event:
+                raise asyncio.CancelledError
+
+        return patch("amiberry_mcp.ipc_client.asyncio.sleep", new=sleep)
+
+    @staticmethod
+    def _held(events):
+        down: set[int] = set()
+        for key, pressed in events:
+            (down.add if pressed else down.discard)(key)
+        return down
+
+    @pytest.mark.asyncio
+    async def test_overlapping_pastes_do_not_interleave(self):
+        client, rec = self._client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+
+        await asyncio.gather(
+            client.paste_text("first", delay=0),
+            client.paste_text("second", delay=0),
+        )
+
+        names = [c[0] for c in rec.commands]
+        second_set = names.index("SET_CLIPBOARD", 1)
+        first_keys = [i for i, n in enumerate(names[:second_set]) if n == "SEND_KEY"]
+        # The first paste pressed and released all four keys before the second
+        # paste replaced the clipboard.
+        assert len(first_keys) == 4
+
+    @pytest.mark.asyncio
+    async def test_overlapping_typing_does_not_interleave(self):
+        client, rec = self._client()
+
+        await asyncio.gather(
+            client.send_text("AB", delay=0), client.send_text("cd", delay=0)
+        )
+
+        assert rec.events[:6] == [
+            (0x60, True),
+            (0x20, True),
+            (0x20, False),
+            (0x60, False),
+            (0x60, True),
+            (0x35, True),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_paste_releases_v_and_right_amiga(self):
+        client, rec = self._client(
+            {"GET_CLIPBOARD_STATE": (True, ["ready=1", "pending=0"])}
+        )
+
+        with (
+            self._cancel_after(rec, (0x34, True)),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await client.paste_text("x")
+
+        assert self._held(rec.events) == set()
+        assert rec.events[-2:] == [(0x34, False), (0x67, False)]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_typing_releases_the_qualifier(self):
+        client, rec = self._client()
+
+        with (
+            self._cancel_after(rec, (0x60, True)),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await client.send_text("A")
+
+        assert rec.events == [(0x60, True), (0x60, False)]
+
+    @pytest.mark.asyncio
+    async def test_failed_key_release_does_not_hide_the_original_error(self):
+        client, rec = self._client()
+
+        async def failing(command, *args, **kwargs):
+            await rec(command, *args, **kwargs)
+            if rec.events[-1] == (0x20, True):
+                raise IPCConnectionError("pipe closed")
+            if args[1] == "0":
+                raise IPCConnectionError("still closed")
+            return True, []
+
+        client._send_command = failing
+        with patch("amiberry_mcp.ipc_client.asyncio.sleep", new=AsyncMock()):
+            with pytest.raises(IPCConnectionError, match="pipe closed"):
+                await client.send_text("A")
+
+        assert rec.events[-2:] == [(0x20, False), (0x60, False)]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
