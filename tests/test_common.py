@@ -170,14 +170,18 @@ class TestLegacyContentSearch:
 
     @pytest.mark.skipif(
         sys.platform == "win32",
-        reason="needs a case-sensitive filesystem and symlink privilege",
+        reason="needs symlink privilege and POSIX inodes",
     )
     def test_same_inode_is_listed_once(self, tmp_path):
         real = tmp_path / "Floppies"
         real.mkdir()
         (real / "game.adf").write_bytes(b"adf")
         alias = tmp_path / "floppies"
-        alias.symlink_to(real, target_is_directory=True)
+        if not alias.exists():
+            # Case-sensitive filesystem: make the second spelling a symlink.
+            # On a case-insensitive one (macOS default) it already is the same
+            # directory, which is the case this test pins.
+            alias.symlink_to(real, target_is_directory=True)
 
         images = scan_disk_images([real, alias], "floppy")
 

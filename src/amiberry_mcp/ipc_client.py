@@ -13,6 +13,7 @@ socket and the Windows pipe carry the same line protocol.
 import asyncio
 import base64
 import importlib
+import ntpath
 import os
 import sys
 import time
@@ -100,7 +101,7 @@ def _windows_pipe_exists(path: str) -> bool:
     The pipe-namespace listing is best-effort and can miss live names for a
     moment, so probe a few times before reporting that a pipe is gone.
     """
-    name = os.path.basename(path).lower()
+    name = ntpath.basename(path).lower()
     for _attempt in range(3):
         if name in _windows_pipe_names():
             return True

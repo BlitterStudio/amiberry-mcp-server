@@ -959,11 +959,11 @@ class TestWindowsPipeTransport:
             try:
                 request = b""
                 while not request.endswith(b"\n"):
-                    chunk = _winapi.ReadFile(handle, 4096, None)[0]
+                    chunk = _winapi.ReadFile(handle, 4096)[0]
                     if not chunk:
                         return
                     request += chunk
-                _winapi.WriteFile(handle, b"OK\tpong\n", None)
+                _winapi.WriteFile(handle, b"OK\tpong\n")
             except OSError:
                 pass
             finally:
