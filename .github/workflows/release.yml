@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Pinned on purpose; bump deliberately. scripts/install_mcp_publisher.sh
+  # verifies the download against this tag's Sigstore bundle.
+  MCP_PUBLISHER_VERSION: v1.8.21
+
 jobs:
   build:
     name: build and verify
@@ -32,6 +37,13 @@ jobs:
             echo "::error::Tag $TAG does not match version $version in pyproject.toml (expected v$version)"
             exit 1
           fi
+          server_versions=$(python -c "import json; d = json.load(open('server.json')); print(d['version'], *(p['version'] for p in d['packages']))")
+          for v in $server_versions; do
+            if [ "$v" != "$version" ]; then
+              echo "::error::server.json has version $v, expected $version"
+              exit 1
+            fi
+          done
           notes=".github/release-notes/$TAG.md"
           if [ ! -f "$notes" ]; then
             echo "::error::Release notes $notes are missing. Add them to the repository before tagging."
@@ -41,6 +53,14 @@ jobs:
             echo "::error::Tag $TAG is not on main"
             exit 1
           fi
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Validate server.json for the MCP Registry
+        run: |
+          bash scripts/install_mcp_publisher.sh
+          ./mcp-publisher validate server.json
+          rm -f mcp-publisher
 
       - name: Build sdist and wheel
         run: |
@@ -130,3 +150,36 @@ jobs:
               --title "Amiberry MCP Server $version" \
               --notes-file "$notes"
           fi
+
+  publish-mcp-registry:
+    name: publish to the MCP Registry
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Install mcp-publisher
+        run: bash scripts/install_mcp_publisher.sh
+
+      - name: Sign in with the workflow's GitHub OIDC token
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json
+        # The registry reads the new version's description from PyPI to check
+        # ownership; PyPI can take a little while to serve a fresh upload.
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if ./mcp-publisher publish server.json; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 30 seconds."
+            sleep 30
+          done
+          echo "::error::Publishing to the MCP Registry failed. PyPI and the GitHub release are already done; rerun this job to retry."
+          exit 1

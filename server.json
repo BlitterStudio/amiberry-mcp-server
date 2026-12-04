@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.BlitterStudio/amiberry-mcp-server",
+  "title": "Amiberry",
+  "description": "Control the Amiberry Amiga emulator: launch, media, input, screenshots, debugger and GDB.",
+  "repository": {
+    "url": "https://github.com/BlitterStudio/amiberry-mcp-server",
+    "source": "github"
+  },
+  "websiteUrl": "https://amiberry.com",
+  "version": "1.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "amiberry-mcp-server",
+      "version": "1.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AMIBERRY_BINARY",
+          "description": "Path to the Amiberry executable, when it is not found automatically.",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "AMIBERRY_HOME_DIR",
+          "description": "Amiberry content directory (configurations, ROMs, disks), when not the default.",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "AMIBERRY_CONFIG_DIR",
+          "description": "Amiberry configurations directory on Linux and FreeBSD, when not the default.",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "AMIBERRY_KEYMAP",
+          "description": "Host path to the AmigaOS keymap file the guest uses, for typing text on non-US keymaps.",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

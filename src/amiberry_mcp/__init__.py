@@ -1,6 +1,6 @@
 """Amiberry MCP Server - Control the Amiberry emulator from any MCP-compatible AI assistant."""
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 from .ipc_client import (
     AmiberryIPCClient,
