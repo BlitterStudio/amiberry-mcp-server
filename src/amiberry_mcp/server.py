@@ -1243,7 +1243,7 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="runtime_paste_text",
-            description="Paste text into the running guest: the text is placed on the guest clipboard and Right Amiga+V is pressed. Unlike runtime_send_text this needs no keymap and carries any UTF-8 text the clipboard holds, but the focused guest application must support pasting (a Shell does through ConClip). Needs an Amiberry with SET_CLIPBOARD support, clipboard sharing enabled, and the uae boot ROM/filesystem loaded in the guest. Does not change the host clipboard.",
+            description="Paste text into the running guest: the text is placed on the guest clipboard and Right Amiga+V is pressed. Unlike runtime_send_text this needs no keymap. The guest receives ISO-8859-1 text: typographic quotes and dashes become ASCII, other characters outside Latin-1 become '?'. The focused guest application must support pasting (a Shell does through ConClip). Needs an Amiberry with SET_CLIPBOARD support, clipboard sharing enabled, and the uae boot ROM/filesystem loaded in the guest. Does not change the host clipboard.",
             inputSchema={
                 "type": "object",
                 "properties": {

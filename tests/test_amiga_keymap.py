@@ -311,14 +311,15 @@ class TestDeadKeys:
         assert km.strokes_for("q") == ((0x3B, ()),)
         assert km.strokes_for("Q") == ((0x3B, (SHIFT,)),)
 
-    def test_double_dead_keys_are_not_typed(self):
+    def test_dead_key_with_double_dead_factor_composes_by_its_number(self):
         b = KeymapBuilder()
+        # Dead key number 1 with factor 3 in the high nibble.
         b.dead_key(0x2A, 0, [(DPF_DEAD, 0x31)])
-        b.modifiable_key(0x12, 0, [bytes([0x65, 0xE9])])
+        b.modifiable_key(0x12, 0, [bytes([0x65, 0xE9, 0x00, 0x00, 0x00])])
 
         km = parse(b)
 
-        assert km.strokes_for("é") is None
+        assert km.strokes_for("é") == ((0x2A, ()), (0x12, ()))
         assert km.strokes_for("e") == ((0x12, ()),)
 
     def test_direct_key_beats_dead_key_composition(self):

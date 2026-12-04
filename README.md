@@ -518,9 +518,9 @@ keys that produce each character there, including Shift, Alt and dead-key
 accents (`é` is the acute key followed by `e`).
 
 - Pass `keymap` with a host path to an AmigaOS keymap file. This is the file the
-  guest loads with `SetKeyboard`, for example a copy of `DEVS:Keymaps/e` or the
-  file from an Aminet keymap archive. A file on a directory-mounted hard drive
-  works too, using its host path.
+  guest loads with `SetMap`, `SetKeyboard` or the Input preferences, for example
+  a copy of `DEVS:Keymaps/e` or the file from an Aminet keymap archive. A file
+  on a directory-mounted hard drive works too, using its host path.
 - Set the `AMIBERRY_KEYMAP` environment variable to use a keymap by default.
   The `keymap` argument overrides it.
 - With neither, the US keymap is assumed.
@@ -540,9 +540,11 @@ clipboard and presses Right Amiga+V. It needs:
 - a focused guest application that pastes on Right Amiga+V. A Shell does when
   ConClip runs.
 
-It does not change the host clipboard and, like `runtime_monitor`, works over
-the Unix socket or Windows pipe only, not D-Bus. Set `press_return` to press
-Return after the paste.
+The guest receives the text in ISO-8859-1. Typographic quotes and dashes become
+their ASCII forms and other characters outside Latin-1 arrive as `?`. The tool
+does not change the host clipboard and, like `runtime_monitor`, works over the
+Unix socket or Windows pipe only, not D-Bus. Set `press_return` to press Return
+after the paste.
 
 ## Example prompts
 

@@ -448,8 +448,10 @@ def parse_keymap(data: bytes, name: str = "keymap") -> Keymap:
                 flag, byte = pairs[index * 2], pairs[index * 2 + 1]
                 stroke = (raw, quals)
                 if flag & _DPF_DEAD:
-                    # Two-key dead sequences (high nibble set) are not typed.
-                    if not byte & 0xF0 and byte & 0x0F:
+                    # The low nibble is the dead key's number. The high nibble
+                    # only matters when two dead keys precede a key, which is
+                    # never typed; German, for one, sets it on its dead keys.
+                    if byte & 0x0F:
                         dead_strokes.setdefault(byte & 0x0F, []).append(stroke)
                 if flag & _DPF_MOD:
                     modifiable.append((stroke, descriptor + byte))
