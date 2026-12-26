@@ -1284,6 +1284,9 @@ class GuiAutomationService:
         if action is GuiAction.CLICK and isinstance(request, ClickRequest):
             button = MouseButton(request.button)
             await guarded(mapped[0], 0, FailurePhase.MOVE)
+            # The guest applies the move asynchronously; an immediate press would
+            # register at the previous pointer position.
+            await asyncio.sleep(INPUT_TRANSITION_INTERVAL)
             for click_index in range(request.click_count):
                 await guarded(mapped[0], button._mask, FailurePhase.PRESS)
                 await asyncio.sleep(INPUT_TRANSITION_INTERVAL)
@@ -1295,6 +1298,8 @@ class GuiAutomationService:
         if action is GuiAction.DRAG and isinstance(request, DragRequest):
             button = MouseButton(request.button)
             await guarded(mapped[0], 0, FailurePhase.MOVE)
+            # As for clicks: let the guest reach the start before pressing.
+            await asyncio.sleep(INPUT_TRANSITION_INTERVAL)
             await guarded(mapped[0], button._mask, FailurePhase.PRESS)
             await asyncio.sleep(INPUT_TRANSITION_INTERVAL)
             await guarded(mapped[1], button._mask, FailurePhase.DRAG)
