@@ -514,6 +514,64 @@ class TestActionSequences:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            (
+                "click",
+                [
+                    (11, 21, 0),
+                    "wait",
+                    (11, 21, 1),
+                    "wait",
+                    (11, 21, 0),
+                    "wait",
+                    (11, 21, 1),
+                    "wait",
+                    (11, 21, 0),
+                ],
+            ),
+            (
+                "drag",
+                [
+                    (11, 21, 0),
+                    "wait",
+                    (11, 21, 1),
+                    "wait",
+                    (21, 27, 1),
+                    "wait",
+                    (21, 27, 0),
+                ],
+            ),
+        ],
+    )
+    async def test_pointer_settles_before_first_press(self, action, expected):
+        service, _state_obj, client, capture_id = _registered_service()
+        events: list[object] = []
+
+        async def record_input(x, y, mask, *args):
+            events.append((x, y, mask))
+            return _guard(x, y, mask, args[-1])
+
+        async def record_wait(delay):
+            assert delay > 0
+            events.append("wait")
+
+        client._send_mouse_abs_guarded = AsyncMock(side_effect=record_input)
+        with patch("amiberry_mcp.gui_automation.asyncio.sleep", new=record_wait):
+            if action == "click":
+                result = await service.click(
+                    ClickRequest(capture_id, "settle", 1, 1, MouseButton.LEFT, 2)
+                )
+            else:
+                result = await service.drag(
+                    DragRequest(capture_id, "settle", 1, 1, 6, 4, MouseButton.LEFT)
+                )
+
+        assert result.code is StableCode.OK
+        assert events == expected
+
+    @pytest.mark.asyncio
     async def test_identical_retry_is_deduplicated_without_ipc(self):
         service, _state_obj, client, capture_id = _registered_service()
         request = MoveRequest(capture_id, "move-1", 3, 2)
