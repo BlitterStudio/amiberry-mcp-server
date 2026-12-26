@@ -512,6 +512,7 @@ class TestActionSequences:
             (21, 27, 2),
             (21, 27, 0),
         ]
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("action", "expected"),
